@@ -138,6 +138,16 @@ export function getSupabaseAdmin(): SupabaseClient | null {
   return adminClient;
 }
 
+export const DEFAULT_SUPABASE_STORAGE_LIMIT_BYTES = 50 * 1024 * 1024; // 50 MB (Supabase Free plan & default Pro global limit)
+
+export function getConfiguredSupabaseUploadLimitBytes(): number {
+  const rawMb = Number(process.env.SUPABASE_MAX_FILE_SIZE_MB);
+  if (Number.isFinite(rawMb) && rawMb >= 1 && rawMb <= 5120) {
+    return Math.floor(rawMb * 1024 * 1024);
+  }
+  return DEFAULT_SUPABASE_STORAGE_LIMIT_BYTES;
+}
+
 export async function ensureSupabaseStorageBuckets(): Promise<{
   ok: boolean;
   createdOrVerified: string[];
@@ -149,18 +159,32 @@ export async function ensureSupabaseStorageBuckets(): Promise<{
   }
   const createdOrVerified: string[] = [];
   const errors: string[] = [];
+  const targetLimitBytes = getConfiguredSupabaseUploadLimitBytes();
 
   for (const bucket of SUPABASE_BUCKETS) {
     try {
+      // Never modify existing production bucket settings
       const { data: existing, error: getErr } = await client.storage.getBucket(bucket);
       if (!getErr && existing) {
         createdOrVerified.push(bucket);
         continue;
       }
-      const { error: createErr } = await client.storage.createBucket(bucket, {
+      let { error: createErr } = await client.storage.createBucket(bucket, {
         public: false,
-        fileSizeLimit: 100 * 1024 * 1024,
+        fileSizeLimit: targetLimitBytes,
       });
+      if (
+        createErr &&
+        targetLimitBytes > DEFAULT_SUPABASE_STORAGE_LIMIT_BYTES &&
+        /size|limit|exceed|too large|maximum/i.test(String(createErr.message))
+      ) {
+        // Bucket limit cannot exceed the project's global Storage limit; fall back cleanly to 50 MB
+        const retry = await client.storage.createBucket(bucket, {
+          public: false,
+          fileSizeLimit: DEFAULT_SUPABASE_STORAGE_LIMIT_BYTES,
+        });
+        createErr = retry.error;
+      }
       if (createErr && !String(createErr.message).toLowerCase().includes('already exists')) {
         errors.push(`${bucket}: ${createErr.message}`);
       } else {

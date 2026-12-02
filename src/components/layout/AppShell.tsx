@@ -578,14 +578,116 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onOpenWorkspaceSet
         <OfflineIndicator />
 
         {/* Active View Content */}
-        <main className="flex-1 p-4 lg:p-8 max-w-[1440px] w-full mx-auto">
+        <main className="flex-1 p-4 pb-24 md:pb-8 lg:p-8 max-w-[1440px] w-full mx-auto">
           {children}
         </main>
+
+        {/* Mobile Bottom Navigation Bar (one-handed Android phone publishing) */}
+        <nav
+          aria-label="Mobile quick navigation"
+          className="md:hidden fixed bottom-0 inset-x-0 z-30 border-t border-zinc-800/90 bg-[#0d0d10]/95 backdrop-blur-md pb-[env(safe-area-inset-bottom)]"
+        >
+          {isSalesWorkspace ? (
+            <div className="grid grid-cols-4 h-14">
+              <button
+                type="button"
+                onClick={() => handleSelectSalesSub('chat')}
+                className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium ${
+                  isSalesActive && salesSubView === 'chat' ? 'text-sky-300' : 'text-zinc-400'
+                }`}
+              >
+                <MessageSquare className="w-4 h-4" />
+                <span>Chat</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSelectSalesSub('knowledge-base')}
+                className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium ${
+                  isSalesActive && salesSubView === 'knowledge-base' ? 'text-sky-300' : 'text-zinc-400'
+                }`}
+              >
+                <BookOpen className="w-4 h-4" />
+                <span>Pricing KB</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSelectSalesSub('settings')}
+                className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium ${
+                  isSalesActive && salesSubView === 'settings' ? 'text-sky-300' : 'text-zinc-400'
+                }`}
+              >
+                <Settings className="w-4 h-4" />
+                <span>Settings</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setMobileOpen(true)}
+                className="flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium text-zinc-400"
+              >
+                <Menu className="w-4 h-4" />
+                <span>Menu</span>
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-5 h-14">
+              <button
+                type="button"
+                onClick={() => handleSelectHubNav('hub-overview')}
+                className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium ${
+                  navSection === 'hub-overview' ? 'text-zinc-100' : 'text-zinc-400'
+                }`}
+              >
+                <LayoutDashboard className="w-4 h-4" />
+                <span>Hub</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSelectHubNav('post-composer')}
+                className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium ${
+                  navSection === 'post-composer' ? 'text-zinc-100' : 'text-zinc-400'
+                }`}
+              >
+                <PenSquare className="w-4 h-4" />
+                <span>Post</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSelectStudioSub('video-studio')}
+                className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium ${
+                  navSection === 'creative-studio' && studioSubView === 'video-studio'
+                    ? 'text-zinc-100'
+                    : 'text-zinc-400'
+                }`}
+              >
+                <Film className="w-4 h-4" />
+                <span>Video</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSelectHubNav('publishing-queue')}
+                className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium ${
+                  navSection === 'publishing-queue' ? 'text-zinc-100' : 'text-zinc-400'
+                }`}
+              >
+                <ListChecks className="w-4 h-4" />
+                <span>Queue</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setMobileOpen(true)}
+                className="flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium text-zinc-400"
+              >
+                <Menu className="w-4 h-4" />
+                <span>Menu</span>
+              </button>
+            </div>
+          )}
+        </nav>
       </div>
 
       {/* Toast Notifications */}
       {toasts.length > 0 && (
-        <div className="fixed bottom-4 right-4 z-50 space-y-2 max-w-sm w-full pointer-events-none">
+        <div className="fixed bottom-20 left-4 right-4 sm:left-auto sm:right-4 md:bottom-4 z-50 space-y-2 sm:max-w-sm pointer-events-none">
           {toasts.map((toast) => (
             <div
               key={toast.id}

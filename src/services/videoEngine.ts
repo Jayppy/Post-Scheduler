@@ -323,91 +323,115 @@ export function drawReelFrame(
       ctx.fillRect(0, 0, width, height);
     }
 
-    // Motion Text Overlay
+    // Motion Text Overlay (positioned inside YT Shorts / IG Reels safe zone)
     if (activeClip.textOverlay.trim()) {
       ctx.save();
-      const appear = Math.min(1, clipLocalTime / 0.35);
+      const appear = Math.min(1, clipLocalTime / 0.25);
       ctx.globalAlpha = appear;
-      const fontSize = Math.round(width * 0.058);
+      const isPortrait = height > width;
+      const fontSize = Math.round(width * 0.054);
       ctx.font = `700 ${fontSize}px "Plus Jakarta Sans", sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      const lines = wrapCanvasText(ctx, activeClip.textOverlay, width * 0.82);
-      const lineH = fontSize * 1.2;
+      const maxOverlayW = isPortrait ? width * 0.76 : width * 0.82;
+      const centerX = isPortrait ? width * 0.475 : width * 0.5;
+      const lines = wrapCanvasText(ctx, activeClip.textOverlay, maxOverlayW);
+      const lineH = fontSize * 1.22;
       const startY =
         activeClip.kind === 'typography-card'
-          ? height * 0.45 - ((lines.length - 1) * lineH) / 2
-          : height * 0.25 - ((lines.length - 1) * lineH) / 2;
+          ? height * 0.42 - ((lines.length - 1) * lineH) / 2
+          : height * 0.22 - ((lines.length - 1) * lineH) / 2;
+
+      if (mediaEl) {
+        const widest = lines.reduce((m, ln) => Math.max(m, ctx.measureText(ln).width), 0);
+        const pillPadX = width * 0.04;
+        const pillPadY = fontSize * 0.45;
+        const pillW = Math.min(width * 0.86, widest + pillPadX * 2);
+        const pillH = lines.length * lineH + pillPadY * 2;
+        const pillX = centerX - pillW / 2;
+        const pillY = startY - lineH / 2 - pillPadY;
+        ctx.fillStyle = 'rgba(9, 9, 11, 0.56)';
+        ctx.beginPath();
+        ctx.roundRect(pillX, pillY, pillW, pillH, 16);
+        ctx.fill();
+      }
 
       lines.forEach((line, i) => {
-        const y = startY + i * lineH + (1 - appear) * 18;
-        ctx.fillStyle = 'rgba(0,0,0,0.55)';
-        ctx.fillText(line, width / 2 + 2, y + 3);
+        const y = startY + i * lineH + (1 - appear) * 14;
+        ctx.fillStyle = 'rgba(0,0,0,0.68)';
+        ctx.fillText(line, centerX + 2, y + 3);
         ctx.fillStyle = '#fafafa';
-        ctx.fillText(line, width / 2, y);
+        ctx.fillText(line, centerX, y);
       });
       ctx.restore();
     }
 
-    // Lower Third
+    // Lower Third (wrapped cleanly and lifted above bottom subtitle safe zone)
     if (activeClip.lowerThird.trim()) {
       ctx.save();
-      const boxW = Math.min(width * 0.78, 760);
-      const boxH = Math.round(height * 0.055);
-      const bx = Math.round(width * 0.08);
-      const by = Math.round(height * 0.72);
-      ctx.fillStyle = 'rgba(17, 17, 20, 0.86)';
+      const isPortrait = height > width;
+      const lFont = Math.round(width * 0.027);
+      ctx.font = `600 ${lFont}px "Manrope", sans-serif`;
+      const boxW = Math.min(width * (isPortrait ? 0.78 : 0.74), 760);
+      const ltLines = wrapCanvasText(ctx, activeClip.lowerThird, boxW - 44).slice(0, 2);
+      const lineH = lFont * 1.3;
+      const boxH = Math.max(Math.round(height * 0.05), Math.round(ltLines.length * lineH + lFont * 0.9));
+      const bx = Math.round(width * 0.06);
+      const by = Math.round(height * (isPortrait ? 0.57 : 0.72));
+      ctx.fillStyle = 'rgba(17, 17, 20, 0.88)';
       ctx.fillRect(bx, by, boxW, boxH);
       ctx.strokeStyle = 'rgba(228, 228, 231, 0.45)';
       ctx.lineWidth = 2;
       ctx.strokeRect(bx, by, boxW, boxH);
-      ctx.font = `600 ${Math.round(width * 0.028)}px "Manrope", sans-serif`;
       ctx.fillStyle = '#f4f4f5';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      ctx.fillText(activeClip.lowerThird, bx + 22, by + boxH / 2, boxW - 44);
+      const firstLineY = by + (boxH - (ltLines.length - 1) * lineH) / 2;
+      ltLines.forEach((ln, li) => {
+        ctx.fillText(ln, bx + 22, firstLineY + li * lineH);
+      });
       ctx.restore();
     }
   }
 
-  // Intro template (first 1.6s)
-  if (reel.introTemplate !== 'none' && elapsed < 1.6) {
-    const fade = elapsed > 1.2 ? 1 - (elapsed - 1.2) / 0.4 : 1;
+  // Intro template (light slate accent frame on first 1.2s so user footage/assets remain clearly visible)
+  if (reel.introTemplate !== 'none' && elapsed < 1.2) {
+    const fade = elapsed > 0.9 ? 1 - (elapsed - 0.9) / 0.3 : 1;
     ctx.save();
     ctx.globalAlpha = fade;
-    ctx.fillStyle = reel.introTemplate === 'studio-slate' ? 'rgba(9,9,11,0.72)' : 'rgba(9,9,11,0.45)';
+    ctx.fillStyle = reel.introTemplate === 'studio-slate' ? 'rgba(9,9,11,0.34)' : 'rgba(9,9,11,0.22)';
     ctx.fillRect(0, 0, width, height);
     ctx.strokeStyle = 'rgba(255,255,255,0.28)';
     ctx.lineWidth = 2;
-    ctx.strokeRect(width * 0.08, height * 0.08, width * 0.84, height * 0.84);
-    ctx.font = `600 ${Math.round(width * 0.026)}px "JetBrains Mono", monospace`;
-    ctx.fillStyle = '#d4d4d8';
+    ctx.strokeRect(width * 0.06, height * 0.08, width * 0.82, height * 0.68);
+    ctx.font = `600 ${Math.round(width * 0.025)}px "JetBrains Mono", monospace`;
+    ctx.fillStyle = '#e4e4e7';
     ctx.textAlign = 'center';
-    ctx.fillText(workspace.name.toUpperCase(), width / 2, height * 0.16);
+    ctx.fillText(workspace.name.toUpperCase(), width * 0.475, height * 0.12);
     ctx.restore();
   }
 
-  // Outro template (last 2.0s)
-  if (reel.outroTemplate !== 'none' && totalDuration > 2.5 && elapsed > totalDuration - 2.0) {
-    const t = Math.min(1, (elapsed - (totalDuration - 2.0)) / 0.4);
+  // Outro template (last 1.4s cleanly framed inside safe zone)
+  if (reel.outroTemplate !== 'none' && totalDuration > 2.5 && elapsed > totalDuration - 1.4) {
+    const t = Math.min(1, (elapsed - (totalDuration - 1.4)) / 0.35);
     ctx.save();
     ctx.globalAlpha = t;
-    ctx.fillStyle = 'rgba(9, 9, 11, 0.86)';
+    ctx.fillStyle = 'rgba(9, 9, 11, 0.84)';
     ctx.fillRect(0, 0, width, height);
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.font = `700 ${Math.round(width * 0.05)}px "Plus Jakarta Sans", sans-serif`;
     ctx.fillStyle = '#fafafa';
-    ctx.fillText(workspace.name, width / 2, height * 0.45);
+    ctx.fillText(workspace.name, width * 0.475, height * 0.4);
     ctx.font = `400 ${Math.round(width * 0.028)}px "Manrope", sans-serif`;
-    ctx.fillStyle = '#a1a1aa';
+    ctx.fillStyle = '#d4d4d8';
     const outroLines = wrapCanvasText(
       ctx,
       reel.closingCta || workspace.defaultOutroText,
-      width * 0.76
+      width * 0.72
     );
     outroLines.forEach((line, idx) => {
-      ctx.fillText(line, width / 2, height * 0.53 + idx * width * 0.042);
+      ctx.fillText(line, width * 0.475, height * 0.48 + idx * width * 0.042);
     });
     ctx.restore();
   }
@@ -432,32 +456,35 @@ export function drawReelFrame(
     ctx.fillRect(0, 0, width * pct, Math.max(4, Math.round(height * 0.005)));
   }
 
-  // Animated Subtitles
+  // Animated Subtitles (clamped strictly inside YT Shorts / IG Reels safe zones above bottom 24% chrome)
   const activeSub: SubtitleSegment | undefined = reel.subtitles.find(
     (s) => elapsed >= s.startTime && elapsed <= s.endTime
   );
   if (activeSub && activeSub.text.trim()) {
     ctx.save();
+    const isPortrait = height > width;
     const scaleFactor = width / 1080;
     const fSize = Math.round(reel.subtitleSettings.fontSize * scaleFactor);
     ctx.font = `700 ${fSize}px "${reel.subtitleSettings.fontFamily}", sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
-    const subLines = wrapCanvasText(ctx, activeSub.text, width * 0.84);
+    const subLines = wrapCanvasText(ctx, activeSub.text, width * (isPortrait ? 0.78 : 0.84));
+    const lineH = fSize * 1.32;
+    const safeBottomMax = height * (isPortrait ? 0.73 : 0.86) - Math.max(0, subLines.length - 1) * lineH;
     const subYBase =
       reel.subtitleSettings.position === 'top'
         ? height * 0.16
         : reel.subtitleSettings.position === 'center'
-          ? height * 0.54
-          : height * 0.82;
+          ? height * 0.52
+          : safeBottomMax;
+    const centerX = isPortrait ? width * 0.475 : width / 2;
 
-    const lineH = fSize * 1.32;
     if (reel.subtitleSettings.animationPreset === 'bold-box') {
       const boxH = subLines.length * lineH + 24 * scaleFactor;
-      const boxW = width * 0.88;
-      ctx.fillStyle = 'rgba(9, 9, 11, 0.85)';
-      ctx.fillRect((width - boxW) / 2, subYBase - lineH / 2 - 12 * scaleFactor, boxW, boxH);
+      const boxW = width * (isPortrait ? 0.82 : 0.88);
+      ctx.fillStyle = 'rgba(9, 9, 11, 0.88)';
+      ctx.fillRect(centerX - boxW / 2, subYBase - lineH / 2 - 12 * scaleFactor, boxW, boxH);
     }
 
     subLines.forEach((line, i) => {
@@ -467,7 +494,7 @@ export function drawReelFrame(
         // Render word highlight cleanly
         const words = line.split(' ');
         const totalW = ctx.measureText(line).width;
-        let wx = width / 2 - totalW / 2;
+        let wx = centerX - totalW / 2;
         ctx.textAlign = 'left';
         for (const word of words) {
           const isMatch = word.toLowerCase().replace(/[^a-z0-9]/g, '') === hl.toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -480,9 +507,9 @@ export function drawReelFrame(
       } else {
         ctx.textAlign = 'center';
         ctx.fillStyle = 'rgba(0,0,0,0.75)';
-        ctx.fillText(line, width / 2 + 2, ly + 2);
+        ctx.fillText(line, centerX + 2, ly + 2);
         ctx.fillStyle = '#ffffff';
-        ctx.fillText(line, width / 2, ly);
+        ctx.fillText(line, centerX, ly);
       }
     });
     ctx.restore();
@@ -516,6 +543,16 @@ export async function renderReelVideo({
   const audioCtx = new AudioContext();
 
   try {
+    // Wait for Google Fonts so canvas text draws cleanly from frame 0
+    try {
+      const fontsApi = typeof document !== 'undefined' ? (document as any).fonts : undefined;
+      if (fontsApi?.ready) {
+        await Promise.race([fontsApi.ready, new Promise<void>((r) => setTimeout(r, 1500))]);
+      }
+    } catch {
+      // Non-fatal
+    }
+
     // Load visual assets
     for (const asset of reel.assets) {
       if (abortSignal?.aborted) throw new Error('Export cancelled.');
@@ -527,7 +564,12 @@ export async function renderReelVideo({
         objectUrls.push(url);
         const img = await new Promise<HTMLImageElement | null>((resolve) => {
           const el = new Image();
-          el.onload = () => resolve(el);
+          el.onload = async () => {
+            if (typeof el.decode === 'function') {
+              await el.decode().catch(() => {});
+            }
+            resolve(el);
+          };
           el.onerror = () => resolve(null);
           el.src = url;
         });
@@ -540,9 +582,12 @@ export async function renderReelVideo({
           el.muted = true;
           el.playsInline = true;
           el.preload = 'auto';
-          el.onloadeddata = () => resolve(el);
+          const finish = () => resolve(el);
+          el.oncanplay = finish;
+          el.onloadeddata = finish;
           el.onerror = () => resolve(null);
           el.src = url;
+          el.load();
         });
         if (vid) mediaMap.set(asset.id, vid);
       } else if (asset.kind === 'audio' && asset.id === reel.audioTrackAssetId) {
@@ -551,6 +596,38 @@ export async function renderReelVideo({
       } else if (asset.kind === 'voice' && asset.id === reel.voiceTrackAssetId) {
         const buf = await blob.arrayBuffer();
         voiceBuffer = await audioCtx.decodeAudioData(buf.slice(0));
+      }
+    }
+
+    // Pre-seek initial clip(s) to trimStart BEFORE starting MediaRecorder so first frames are never black
+    const seekVideoClip = (vid: HTMLVideoElement, targetSec: number) =>
+      new Promise<void>((resolve) => {
+        if (Math.abs(vid.currentTime - targetSec) < 0.04 && vid.readyState >= 2) {
+          resolve();
+          return;
+        }
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          vid.removeEventListener('seeked', finish);
+          resolve();
+        };
+        vid.addEventListener('seeked', finish, { once: true });
+        try {
+          vid.currentTime = targetSec;
+        } catch {
+          finish();
+          return;
+        }
+        setTimeout(finish, 250);
+      });
+
+    for (const clip of reel.timelineClips) {
+      const el = mediaMap.get(clip.assetId);
+      if (el instanceof HTMLVideoElement) {
+        await seekVideoClip(el, clip.trimStart || 0);
+        break;
       }
     }
 
@@ -644,6 +721,7 @@ export async function renderReelVideo({
 
     const startTime = performance.now();
     let lastStartedClipId: string | null = null;
+    const preseekedNextIds = new Set<string>();
 
     await new Promise<void>((resolve, reject) => {
       const tick = () => {
@@ -659,16 +737,42 @@ export async function renderReelVideo({
           return;
         }
 
-        // Sync active video element playhead when entering a video clip
+        // Sync active video element playhead and pre-seek upcoming video clip 0.25s early so frames are decoded on cut
         let cursor = 0;
-        for (const clip of reel.timelineClips) {
+        for (let ci = 0; ci < reel.timelineClips.length; ci += 1) {
+          const clip = reel.timelineClips[ci];
           if (elapsed >= cursor && elapsed < cursor + clip.duration) {
-            if (lastStartedClipId !== clip.id) {
-              lastStartedClipId = clip.id;
-              const el = mediaMap.get(clip.assetId);
-              if (el instanceof HTMLVideoElement) {
-                el.currentTime = clip.trimStart || 0;
+            const clipLocal = elapsed - cursor;
+            const el = mediaMap.get(clip.assetId);
+            if (el instanceof HTMLVideoElement) {
+              if (lastStartedClipId !== clip.id) {
+                lastStartedClipId = clip.id;
+                if (Math.abs(el.currentTime - (clip.trimStart || 0)) > 0.15) {
+                  el.currentTime = clip.trimStart || 0;
+                }
                 el.play().catch(() => {});
+              } else if (el.paused && !el.ended) {
+                el.play().catch(() => {});
+              }
+            } else {
+              lastStartedClipId = clip.id;
+            }
+
+            const nextClip = reel.timelineClips[ci + 1];
+            if (
+              nextClip &&
+              clip.duration - clipLocal <= 0.3 &&
+              !preseekedNextIds.has(nextClip.id) &&
+              nextClip.assetId !== clip.assetId
+            ) {
+              preseekedNextIds.add(nextClip.id);
+              const nextEl = mediaMap.get(nextClip.assetId);
+              if (nextEl instanceof HTMLVideoElement) {
+                try {
+                  nextEl.currentTime = nextClip.trimStart || 0;
+                } catch {
+                  // Ignore preseek failure
+                }
               }
             }
             break;

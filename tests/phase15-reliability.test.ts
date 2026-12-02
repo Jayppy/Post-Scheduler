@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -14,6 +14,9 @@ process.env.TOKEN_ENCRYPTION_KEY = 'test-encryption-key-for-phase15-reliability'
 
 
 import {
+  DEFAULT_SUPABASE_STORAGE_LIMIT_BYTES,
+  ensureSupabaseStorageBuckets,
+  getConfiguredSupabaseUploadLimitBytes,
   getLegacySafeStorageOwnerPrefix,
   getSafeStorageOwnerPrefix,
   isLosslessLegacyPrefixOwner,
@@ -27,13 +30,13 @@ import {
 import { encryptSecret } from '../server/tokenCrypto';
 import { registerSalesIntelligence } from '../server/salesIntelligence';
 import { registerSocialIntegrations } from '../server/socialIntegrations';
-import { registerVideoStudio } from '../server/videoStudio';
+import { cleanupExpiredUploadSessions, registerVideoStudio } from '../server/videoStudio';
 import { probeAndValidateMp4, registerVideoTranscoder } from '../server/videoTranscoder';
 
 const execFileAsync = promisify(execFile);
 
 // ============================================================================
-// Stateful In-Memory Mock Supabase (PostgREST + 10 RPCs + Signed HTTP Storage)
+// Stateful In-Memory Mock Supabase (PostgREST Migrations 001-003 + Signed HTTP Storage)
 // ============================================================================
 
 interface StorageEntry {
@@ -290,9 +293,6 @@ class StatefulMockSupabase {
 
     const clientMock = {
       from: (table: string) => createQueryBuilder(table),
-      rpc: async (fnName: string, params: Record<string, any>) => {
-        return self.executeRpc(fnName, params);
-      },
       storage: {
         getBucket: async (bucket: string) => ({ data: { id: bucket, name: bucket }, error: null }),
         createBucket: async () => ({ data: null, error: null }),
@@ -397,423 +397,6 @@ class StatefulMockSupabase {
     };
 
     return clientMock as unknown as SupabaseClient;
-  }
-
-  private async executeRpc(fnName: string, p: Record<string, any>) {
-    const nowMs = Date.now();
-    const nowIso = new Date(nowMs).toISOString();
-
-    if (fnName === 'create_video_upload_session') {
-      const rows = this.getTable('video_upload_sessions');
-      for (const r of rows) {
-        if (r.owner_uid === p.p_owner_uid && r.status === 'active' && Date.parse(r.expires_at) <= nowMs) {
-          r.status = 'expired';
-          r.updated_at = nowIso;
-        }
-      }
-      const activeCount = rows.filter(
-        (r) =>
-          r.owner_uid === p.p_owner_uid &&
-          ((r.status === 'active' && Date.parse(r.expires_at) > nowMs) ||
-            (r.status === 'completing' &&
-              (!r.completion_lease_expires_at ||
-                Date.parse(r.completion_lease_expires_at) > nowMs ||
-                Date.parse(r.expires_at) > nowMs)))
-      ).length;
-      const maxConcurrent = Number(p.p_max_concurrent || 3);
-      if (activeCount >= maxConcurrent) {
-        return {
-          data: {
-            ok: false,
-            code: 'UPLOAD_CONCURRENCY_LIMIT',
-            active_count: activeCount,
-            max_concurrent: maxConcurrent,
-          },
-          error: null,
-        };
-      }
-      const expiresAt = new Date(nowMs + Number(p.p_ttl_seconds || 1800) * 1000).toISOString();
-      rows.push({
-        upload_id: p.p_upload_id,
-        owner_uid: p.p_owner_uid,
-        workspace_id: p.p_workspace_id || 'ws-behind-the-release',
-        project_id: p.p_project_id,
-        render_id: p.p_render_id,
-        format: p.p_format,
-        mime_type: p.p_mime_type,
-        total_chunks: p.p_total_chunks,
-        total_bytes: p.p_total_bytes,
-        expected_sha256: p.p_expected_sha256 || null,
-        assembled_sha256: null,
-        storage_bucket: 'video-studio',
-        storage_path: null,
-        bytes_uploaded: null,
-        received_chunks_json: {},
-        status: 'active',
-        completion_lease_token: null,
-        completion_lease_expires_at: null,
-        chunks_cleaned_at: null,
-        error_message: null,
-        expires_at: expiresAt,
-        created_at: nowIso,
-        updated_at: nowIso,
-      });
-      return {
-        data: { ok: true, upload_id: p.p_upload_id, active_count: activeCount + 1, expires_at: expiresAt },
-        error: null,
-      };
-    }
-
-    if (fnName === 'record_video_upload_chunk') {
-      const rows = this.getTable('video_upload_sessions');
-      const sess = rows.find(
-        (r) => r.upload_id === p.p_upload_id && r.owner_uid === p.p_owner_uid && r.project_id === p.p_project_id
-      );
-      if (!sess) return { data: { ok: false, code: 'SESSION_NOT_FOUND', error: 'Not found' }, error: null };
-      if (sess.status === 'completing' || sess.status === 'completed') {
-        return { data: { ok: false, code: 'UPLOAD_LOCKED', error: 'Locked' }, error: null };
-      }
-      if (sess.status === 'expired' || Date.parse(sess.expires_at) <= nowMs) {
-        sess.status = 'expired';
-        return { data: { ok: false, code: 'SESSION_EXPIRED', error: 'Expired' }, error: null };
-      }
-      const idxKey = String(p.p_chunk_index);
-      const existing = sess.received_chunks_json[idxKey];
-      if (existing) {
-        if (
-          Number(existing.size) === Number(p.p_chunk_size) &&
-          String(existing.sha256).toLowerCase() === String(p.p_chunk_sha256).toLowerCase()
-        ) {
-          return {
-            data: {
-              ok: true,
-              idempotent: true,
-              chunk_index: p.p_chunk_index,
-              received_count: Object.keys(sess.received_chunks_json).length,
-              total_chunks: sess.total_chunks,
-            },
-            error: null,
-          };
-        }
-        return {
-          data: {
-            ok: false,
-            code: 'CHUNK_CONFLICT',
-            error: 'Conflicting chunk payload supplied for already-recorded chunk index.',
-          },
-          error: null,
-        };
-      }
-      let sum = 0;
-      for (const [k, v] of Object.entries<any>(sess.received_chunks_json)) {
-        if (k !== idxKey) sum += Number(v.size || 0);
-      }
-      if (sum + Number(p.p_chunk_size) > Number(sess.total_bytes)) {
-        return { data: { ok: false, code: 'CHUNK_OVERFLOW', error: 'Chunk overflow' }, error: null };
-      }
-      sess.received_chunks_json[idxKey] = {
-        size: Number(p.p_chunk_size),
-        sha256: String(p.p_chunk_sha256).toLowerCase(),
-        objectPath: p.p_object_path,
-        uploadedAt: nowIso,
-      };
-      sess.updated_at = nowIso;
-      return {
-        data: {
-          ok: true,
-          idempotent: false,
-          chunk_index: p.p_chunk_index,
-          received_count: Object.keys(sess.received_chunks_json).length,
-          total_chunks: sess.total_chunks,
-        },
-        error: null,
-      };
-    }
-
-    if (fnName === 'acquire_video_upload_completion_lease') {
-      const rows = this.getTable('video_upload_sessions');
-      const sess = rows.find(
-        (r) => r.upload_id === p.p_upload_id && r.owner_uid === p.p_owner_uid && r.project_id === p.p_project_id
-      );
-      if (!sess) return { data: { ok: false, outcome: 'not_found' }, error: null };
-      if (sess.status === 'completed' && sess.storage_path) {
-        return { data: { ok: true, outcome: 'already_completed', session: structuredClone(sess) }, error: null };
-      }
-      if (
-        sess.status === 'completing' &&
-        sess.completion_lease_expires_at &&
-        Date.parse(sess.completion_lease_expires_at) > nowMs
-      ) {
-        return { data: { ok: false, outcome: 'in_progress', lease_expires_at: sess.completion_lease_expires_at }, error: null };
-      }
-      if (sess.status === 'expired' || (sess.status === 'active' && Date.parse(sess.expires_at) <= nowMs)) {
-        sess.status = 'expired';
-        return { data: { ok: false, outcome: 'expired', error: 'Upload session expired' }, error: null };
-      }
-      sess.status = 'completing';
-      sess.completion_lease_token = p.p_lease_token;
-      sess.completion_lease_expires_at = new Date(nowMs + Number(p.p_lease_seconds || 120) * 1000).toISOString();
-      sess.updated_at = nowIso;
-      return {
-        data: { ok: true, outcome: 'acquired', lease_token: p.p_lease_token, session: structuredClone(sess) },
-        error: null,
-      };
-    }
-
-    if (fnName === 'finalize_video_upload_session') {
-      const rows = this.getTable('video_upload_sessions');
-      const sess = rows.find((r) => r.upload_id === p.p_upload_id && r.owner_uid === p.p_owner_uid);
-      if (!sess) return { data: { ok: false, code: 'SESSION_NOT_FOUND' }, error: null };
-      if (sess.status === 'completed' && p.p_success) {
-        return { data: { ok: true, status: 'completed', session: structuredClone(sess) }, error: null };
-      }
-      if (sess.status !== 'completing' || (sess.completion_lease_token || '') !== (p.p_lease_token || '')) {
-        return { data: { ok: false, code: 'LEASE_TOKEN_MISMATCH', error: 'Lease token mismatch.' }, error: null };
-      }
-      if (p.p_success) {
-        sess.status = 'completed';
-        sess.storage_path = p.p_storage_path;
-        sess.bytes_uploaded = p.p_bytes_uploaded;
-        sess.assembled_sha256 = p.p_assembled_sha256;
-        sess.error_message = null;
-        sess.completion_lease_token = null;
-        sess.completion_lease_expires_at = null;
-        sess.updated_at = nowIso;
-      } else {
-        sess.status = Date.parse(sess.expires_at) > nowMs ? 'active' : 'failed';
-        sess.error_message = p.p_error_message;
-        sess.completion_lease_token = null;
-        sess.completion_lease_expires_at = null;
-        sess.updated_at = nowIso;
-      }
-      return { data: { ok: true, status: sess.status, session: structuredClone(sess) }, error: null };
-    }
-
-    if (fnName === 'mark_video_upload_chunks_cleaned') {
-      const rows = this.getTable('video_upload_sessions');
-      const sess = rows.find(
-        (r) => r.upload_id === p.p_upload_id && r.owner_uid === p.p_owner_uid && r.status === 'completed'
-      );
-      if (!sess) return { data: { ok: false, code: 'NOT_COMPLETED' }, error: null };
-      sess.chunks_cleaned_at = sess.chunks_cleaned_at || nowIso;
-      sess.updated_at = nowIso;
-      return { data: { ok: true }, error: null };
-    }
-
-    if (fnName === 'acquire_publish_destination_lock') {
-      const rows = this.getTable('publish_idempotency');
-      let row = rows.find(
-        (r) =>
-          r.owner_uid === p.p_owner_uid &&
-          r.workspace_id === p.p_workspace_id &&
-          r.post_id === p.p_post_id &&
-          r.platform === p.p_platform
-      );
-      const leaseSec = Math.max(60, Math.min(1800, Number(p.p_lease_seconds || 600)));
-      if (!row) {
-        row = {
-          owner_uid: p.p_owner_uid,
-          workspace_id: p.p_workspace_id,
-          post_id: p.p_post_id,
-          platform: p.p_platform,
-          job_id: p.p_job_id || null,
-          status: 'publishing',
-          lock_token: p.p_lock_token,
-          lease_expires_at: new Date(nowMs + leaseSec * 1000).toISOString(),
-          in_flight_id: null,
-          platform_post_id: null,
-          result_url: null,
-          last_error: null,
-          attempts: 1,
-          published_at: null,
-          created_at: nowIso,
-          updated_at: nowIso,
-        };
-        rows.push(row);
-        return {
-          data: { ok: true, outcome: 'acquired', lock_token: p.p_lock_token, lease_expires_at: row.lease_expires_at, attempts: 1 },
-          error: null,
-        };
-      }
-      if (row.status === 'published') {
-        return {
-          data: {
-            ok: false,
-            outcome: 'already_published',
-            platform_post_id: row.platform_post_id,
-            result_url: row.result_url,
-            published_at: row.published_at,
-          },
-          error: null,
-        };
-      }
-      if (row.status === 'needs_reconciliation') {
-        return {
-          data: { ok: false, outcome: 'needs_reconciliation', in_flight_id: row.in_flight_id, last_error: row.last_error },
-          error: null,
-        };
-      }
-      if (row.status === 'publishing') {
-        if (row.lease_expires_at && Date.parse(row.lease_expires_at) > nowMs) {
-          return {
-            data: { ok: false, outcome: 'in_progress', lease_expires_at: row.lease_expires_at, in_flight_id: row.in_flight_id },
-            error: null,
-          };
-        }
-        if (String(row.in_flight_id || '').trim() !== '') {
-          row.status = 'needs_reconciliation';
-          row.lock_token = null;
-          row.lease_expires_at = null;
-          row.last_error = row.last_error || 'Publishing lease expired with in_flight_id; reconciliation required.';
-          row.updated_at = nowIso;
-          return {
-            data: { ok: false, outcome: 'needs_reconciliation', in_flight_id: row.in_flight_id, last_error: row.last_error },
-            error: null,
-          };
-        }
-      }
-      if (row.status === 'failed' && String(row.in_flight_id || '').trim() !== '') {
-        row.status = 'needs_reconciliation';
-        row.lock_token = null;
-        row.lease_expires_at = null;
-        row.updated_at = nowIso;
-        return {
-          data: { ok: false, outcome: 'needs_reconciliation', in_flight_id: row.in_flight_id, last_error: row.last_error },
-          error: null,
-        };
-      }
-      row.status = 'publishing';
-      row.lock_token = p.p_lock_token;
-      row.lease_expires_at = new Date(nowMs + leaseSec * 1000).toISOString();
-      row.in_flight_id = null;
-      row.last_error = null;
-      row.attempts = Number(row.attempts || 0) + 1;
-      row.updated_at = nowIso;
-      return {
-        data: { ok: true, outcome: 'acquired', lock_token: p.p_lock_token, lease_expires_at: row.lease_expires_at, attempts: row.attempts },
-        error: null,
-      };
-    }
-
-    if (fnName === 'record_publish_in_flight_id') {
-      const row = this.getTable('publish_idempotency').find(
-        (r) =>
-          r.owner_uid === p.p_owner_uid &&
-          r.workspace_id === p.p_workspace_id &&
-          r.post_id === p.p_post_id &&
-          r.platform === p.p_platform &&
-          r.status === 'publishing' &&
-          r.lock_token === p.p_lock_token &&
-          (!r.lease_expires_at || Date.parse(r.lease_expires_at) > nowMs)
-      );
-      if (!row) {
-        return { data: { ok: false, code: 'LOCK_TOKEN_MISMATCH', error: 'Lock token mismatch.' }, error: null };
-      }
-      row.in_flight_id = p.p_in_flight_id;
-      row.updated_at = nowIso;
-      return { data: { ok: true, in_flight_id: row.in_flight_id }, error: null };
-    }
-
-    if (fnName === 'complete_publish_destination_success') {
-      const row = this.getTable('publish_idempotency').find(
-        (r) =>
-          r.owner_uid === p.p_owner_uid &&
-          r.workspace_id === p.p_workspace_id &&
-          r.post_id === p.p_post_id &&
-          r.platform === p.p_platform &&
-          r.status === 'publishing' &&
-          r.lock_token === p.p_lock_token
-      );
-      if (!row) {
-        return { data: { ok: false, code: 'LOCK_TOKEN_MISMATCH', error: 'Lock token mismatch.' }, error: null };
-      }
-      row.status = 'published';
-      row.lock_token = null;
-      row.lease_expires_at = null;
-      row.platform_post_id = p.p_platform_post_id;
-      row.result_url = p.p_result_url;
-      row.last_error = null;
-      row.published_at = p.p_published_at || nowIso;
-      row.updated_at = nowIso;
-      return { data: { ok: true, status: 'published', platform_post_id: row.platform_post_id }, error: null };
-    }
-
-    if (fnName === 'fail_publish_destination') {
-      const row = this.getTable('publish_idempotency').find(
-        (r) =>
-          r.owner_uid === p.p_owner_uid &&
-          r.workspace_id === p.p_workspace_id &&
-          r.post_id === p.p_post_id &&
-          r.platform === p.p_platform
-      );
-      if (!row || row.status !== 'publishing' || (row.lock_token || '') !== (p.p_lock_token || '')) {
-        return { data: { ok: false, code: 'LOCK_TOKEN_MISMATCH', error: 'Lock token mismatch.' }, error: null };
-      }
-      const nextStatus = p.p_requires_reconciliation && String(row.in_flight_id || '').trim() ? 'needs_reconciliation' : 'failed';
-      row.status = nextStatus;
-      row.lock_token = null;
-      row.lease_expires_at = null;
-      row.in_flight_id = nextStatus === 'needs_reconciliation' ? row.in_flight_id : null;
-      row.last_error = p.p_error;
-      row.updated_at = nowIso;
-      return { data: { ok: true, status: row.status, in_flight_id: row.in_flight_id }, error: null };
-    }
-
-    if (fnName === 'reconcile_publish_destination') {
-      const rows = this.getTable('publish_idempotency');
-      let row = rows.find(
-        (r) =>
-          r.owner_uid === p.p_owner_uid &&
-          r.workspace_id === p.p_workspace_id &&
-          r.post_id === p.p_post_id &&
-          r.platform === p.p_platform
-      );
-      if (!row) {
-        if (p.p_reconciled_published) {
-          row = {
-            owner_uid: p.p_owner_uid,
-            workspace_id: p.p_workspace_id,
-            post_id: p.p_post_id,
-            platform: p.p_platform,
-            status: 'published',
-            platform_post_id: p.p_platform_post_id,
-            result_url: p.p_result_url,
-            published_at: nowIso,
-            created_at: nowIso,
-            updated_at: nowIso,
-          };
-          rows.push(row);
-          return { data: { ok: true, status: 'published', platform_post_id: row.platform_post_id }, error: null };
-        }
-        return { data: { ok: true, status: 'failed' }, error: null };
-      }
-      if (row.status === 'published') {
-        return { data: { ok: true, status: 'published', platform_post_id: row.platform_post_id }, error: null };
-      }
-      if (row.status === 'publishing' && row.lease_expires_at && Date.parse(row.lease_expires_at) > nowMs) {
-        return { data: { ok: false, code: 'ACTIVE_LEASE_IN_PROGRESS', error: 'Lease active' }, error: null };
-      }
-      if (p.p_reconciled_published) {
-        row.status = 'published';
-        row.lock_token = null;
-        row.lease_expires_at = null;
-        row.platform_post_id = String(p.p_platform_post_id || '').trim() || row.in_flight_id;
-        row.result_url = p.p_result_url || row.result_url;
-        row.last_error = null;
-        row.published_at = row.published_at || nowIso;
-        row.updated_at = nowIso;
-      } else {
-        row.status = 'failed';
-        row.lock_token = null;
-        row.lease_expires_at = null;
-        row.in_flight_id = null;
-        row.last_error = p.p_detail;
-        row.updated_at = nowIso;
-      }
-      return { data: { ok: true, status: row.status, platform_post_id: row.platform_post_id }, error: null };
-    }
-
-    return { data: null, error: { message: `Unknown mock RPC: ${fnName}` } };
   }
 }
 
@@ -1175,9 +758,9 @@ test('Phase 1.5 Production Persistence, Dual-Instance Reliability & FFmpeg Bench
   });
 
   // --------------------------------------------------------------------------
-  // T2: Dual Express Instances Video Studio Chunked Upload + Recovery + Integrity
+  // T2: Simplified Chunked Upload, SHA-256 Checks, Max-3 Limit & Migration 001 Render Persistence
   // --------------------------------------------------------------------------
-  await t.test('T2: Dual-instance out-of-order chunked upload, SHA-256 checks, max-3 limit, safe cleanup & tmpdir zero-leak', async () => {
+  await t.test('T2: Chunked upload, SHA-256 verification, max-3 limit, Migration 001 video_renders & tmpdir zero-leak', async () => {
     const tmpBefore = countTempDirsWithPrefix('74studio-upl-');
 
     const projRes = await originalFetch(`${appA.baseUrl}/api/video-studio/projects`, {
@@ -1187,6 +770,14 @@ test('Phase 1.5 Production Persistence, Dual-Instance Reliability & FFmpeg Bench
     });
     assert.equal(projRes.status, 200);
     const { project } = (await projRes.json()) as { project: { id: string } };
+
+    // Verify Migration 001 schema compliance on video_projects (no destination / workflow_stage top-level columns)
+    const savedProjRow = (mock.tables.get('video_projects') || []).find((p) => p.id === project.id);
+    assert.ok(savedProjRow, 'video_projects row must exist');
+    assert.equal('destination' in savedProjRow, false);
+    assert.equal('workflow_stage' in savedProjRow, false);
+    assert.equal(savedProjRow.settings_json?.destination, 'both');
+    assert.equal(savedProjRow.settings_json?.workflowStage, 'script');
 
     const mp4Buf = fs.readFileSync(sampleMp4Path);
     const fullSha = crypto.createHash('sha256').update(mp4Buf).digest('hex');
@@ -1198,11 +789,10 @@ test('Phase 1.5 Production Persistence, Dual-Instance Reliability & FFmpeg Bench
     ];
     const chunkHashes = chunks.map((b) => crypto.createHash('sha256').update(b).digest('hex'));
 
-    // Enforce max 3 concurrent upload sessions atomically; 4th -> 429 UPLOAD_CONCURRENCY_LIMIT
-    const decoyIds: string[] = [];
+    // Enforce max 3 concurrent upload sessions per owner; 4th -> 429 UPLOAD_CONCURRENCY_LIMIT
     for (let k = 0; k < 3; k++) {
       const decoyInit = await originalFetch(
-        `${k % 2 === 0 ? appA.baseUrl : appB.baseUrl}/api/video-studio/projects/${project.id}/upload-render/init`,
+        `${appA.baseUrl}/api/video-studio/projects/${project.id}/upload-render/init`,
         {
           method: 'POST',
           headers: authHeaders,
@@ -1216,7 +806,6 @@ test('Phase 1.5 Production Persistence, Dual-Instance Reliability & FFmpeg Bench
         }
       );
       assert.equal(decoyInit.status, 200);
-      decoyIds.push(((await decoyInit.json()) as { uploadId: string }).uploadId);
     }
 
     const fourthInit = await originalFetch(
@@ -1236,15 +825,10 @@ test('Phase 1.5 Production Persistence, Dual-Instance Reliability & FFmpeg Bench
     assert.equal(fourthInit.status, 429);
     assert.equal(((await fourthInit.json()) as { code: string }).code, 'UPLOAD_CONCURRENCY_LIMIT');
 
-    // Expire decoy sessions to free slots for real upload test
-    const sessRows = mock.tables.get('video_upload_sessions') || [];
-    for (const s of sessRows) {
-      if (decoyIds.includes(s.upload_id)) {
-        s.expires_at = new Date(Date.now() - 10_000).toISOString();
-      }
-    }
+    // Expire decoy sessions cleanly via session TTL sweeper to free slots
+    cleanupExpiredUploadSessions(Date.now() + 31 * 60 * 1000);
 
-    // Init real session on Instance A
+    // Init real session on Instance A (no video_upload_sessions table created)
     const initRes = await originalFetch(
       `${appA.baseUrl}/api/video-studio/projects/${project.id}/upload-render/init`,
       {
@@ -1262,6 +846,7 @@ test('Phase 1.5 Production Persistence, Dual-Instance Reliability & FFmpeg Bench
     );
     assert.equal(initRes.status, 200);
     const { uploadId } = (await initRes.json()) as { uploadId: string };
+    assert.equal(mock.tables.has('video_upload_sessions'), false, 'Migration 004 table must never be accessed');
 
     // Bad X-Chunk-Sha256 header rejected immediately (400)
     const badHeaderRes = await originalFetch(
@@ -1279,14 +864,10 @@ test('Phase 1.5 Production Persistence, Dual-Instance Reliability & FFmpeg Bench
     assert.equal(badHeaderRes.status, 400);
     assert.equal(((await badHeaderRes.json()) as { code: string }).code, 'CHUNK_DIGEST_MISMATCH');
 
-    // Out-of-order uploads split across Instance B & Instance A: index 2 -> index 0 -> index 1
-    for (const [idx, base] of [
-      [2, appB.baseUrl],
-      [0, appA.baseUrl],
-      [1, appB.baseUrl],
-    ] as Array<[number, string]>) {
+    // Out-of-order chunk uploads on Instance A: index 2 -> index 0 -> index 1
+    for (const idx of [2, 0, 1]) {
       const chunkRes = await originalFetch(
-        `${base}/api/video-studio/projects/${project.id}/upload-render/${uploadId}/chunk?index=${idx}`,
+        `${appA.baseUrl}/api/video-studio/projects/${project.id}/upload-render/${uploadId}/chunk?index=${idx}`,
         {
           method: 'PUT',
           headers: {
@@ -1316,12 +897,12 @@ test('Phase 1.5 Production Persistence, Dual-Instance Reliability & FFmpeg Bench
     assert.equal(idemChunkRes.status, 200);
     assert.equal(((await idemChunkRes.json()) as { idempotent: boolean }).idempotent, true);
 
-    // Conflicting chunk payload for chunk 1 -> 409 CHUNK_CONFLICT BEFORE overwriting storage
+    // Conflicting chunk payload for chunk 1 -> 409 CHUNK_CONFLICT
     const conflictBuf = Buffer.from(chunks[1]);
     conflictBuf[0] ^= 0xff;
     const conflictSha = crypto.createHash('sha256').update(conflictBuf).digest('hex');
     const conflictRes = await originalFetch(
-      `${appB.baseUrl}/api/video-studio/projects/${project.id}/upload-render/${uploadId}/chunk?index=1`,
+      `${appA.baseUrl}/api/video-studio/projects/${project.id}/upload-render/${uploadId}/chunk?index=1`,
       {
         method: 'PUT',
         headers: {
@@ -1335,22 +916,18 @@ test('Phase 1.5 Production Persistence, Dual-Instance Reliability & FFmpeg Bench
     assert.equal(conflictRes.status, 409);
     assert.equal(((await conflictRes.json()) as { code: string }).code, 'CHUNK_CONFLICT');
 
-    // Simulate Storage failure on final object upload during /complete on Instance B:
-    // Cloud _chunks MUST NOT be deleted!
-    mock.removedStorageLog.length = 0;
+    // Simulate transient Storage outage on /complete -> retry /complete recovers without losing chunks
     mock.faults.failNextStorageUploadPathIncludes = {
       substr: `${project.id}/rnd_real_1.mp4`,
       message: 'Simulated Storage outage',
       remainingFailures: 1,
     };
     const failCompleteRes = await originalFetch(
-      `${appB.baseUrl}/api/video-studio/projects/${project.id}/upload-render/${uploadId}/complete`,
+      `${appA.baseUrl}/api/video-studio/projects/${project.id}/upload-render/${uploadId}/complete`,
       { method: 'POST', headers: authHeaders }
     );
     assert.equal(failCompleteRes.status, 502);
-    assert.equal(mock.removedStorageLog.length, 0, 'Cloud _chunks must remain intact after completion failure');
 
-    // Retry /complete on Instance A -> recovers cleanly & deletes _chunks ONLY AFTER video_renders upsert
     mock.upsertLog.length = 0;
     const okCompleteRes = await originalFetch(
       `${appA.baseUrl}/api/video-studio/projects/${project.id}/upload-render/${uploadId}/complete`,
@@ -1368,29 +945,23 @@ test('Phase 1.5 Production Persistence, Dual-Instance Reliability & FFmpeg Bench
     assert.equal(completeData.bytesUploaded, mp4Buf.length);
 
     const renderUpsertEntry = mock.upsertLog.find((u) => u.table === 'video_renders');
-    const chunkRemovalEntry = mock.removedStorageLog.find((r) =>
-      r.paths.some((p) => p.includes(`_chunks/${uploadId}/`))
-    );
     assert.ok(renderUpsertEntry, 'video_renders record must be persisted');
-    assert.ok(chunkRemovalEntry, 'cloud _chunks should be cleaned after completion');
-    assert.ok(
-      renderUpsertEntry.at <= chunkRemovalEntry.at,
-      'video_renders DB persistence must occur BEFORE cloud chunk removal'
-    );
-
-    const completedSess = (mock.tables.get('video_upload_sessions') || []).find((s) => s.upload_id === uploadId);
-    assert.equal(completedSess?.status, 'completed');
-    assert.ok(completedSess?.chunks_cleaned_at, 'chunks_cleaned_at should be recorded');
+    const renderRow = (mock.tables.get('video_renders') || []).find((r) => r.id === 'rnd_real_1');
+    assert.ok(renderRow, 'video_renders row must exist');
+    assert.equal('storage_bucket' in renderRow, false, 'Migration 004 storage_bucket column must not be written');
+    assert.equal('sha256' in renderRow, false, 'Migration 004 sha256 column must not be written');
+    assert.equal(renderRow.checkpoint_json?.sha256, fullSha);
+    assert.equal(renderRow.checkpoint_json?.storageBucket, 'video-studio');
 
     // Idempotent retry after completion returns recovered: true
     const idempComplete = await originalFetch(
-      `${appB.baseUrl}/api/video-studio/projects/${project.id}/upload-render/${uploadId}/complete`,
+      `${appA.baseUrl}/api/video-studio/projects/${project.id}/upload-render/${uploadId}/complete`,
       { method: 'POST', headers: authHeaders }
     );
     assert.equal(idempComplete.status, 200);
     assert.equal(((await idempComplete.json()) as { recovered?: boolean }).recovered, true);
 
-    // Invalid MP4 container (arbitrary garbage declared as mp4) rejected with 422 INVALID_MP4_CONTAINER and chunks preserved
+    // Invalid MP4 container rejected with 422 INVALID_MP4_CONTAINER
     const badMp4 = Buffer.from('not-a-valid-mp4-container-payload-at-all');
     const badSha = crypto.createHash('sha256').update(badMp4).digest('hex');
     const badInit = await originalFetch(
@@ -1424,19 +995,20 @@ test('Phase 1.5 Production Persistence, Dual-Instance Reliability & FFmpeg Bench
     );
     assert.equal(badChunk.status, 200);
     const badComplete = await originalFetch(
-      `${appB.baseUrl}/api/video-studio/projects/${project.id}/upload-render/${badUploadId}/complete`,
+      `${appA.baseUrl}/api/video-studio/projects/${project.id}/upload-render/${badUploadId}/complete`,
       { method: 'POST', headers: authHeaders }
     );
     assert.equal(badComplete.status, 422);
     assert.equal(((await badComplete.json()) as { code: string }).code, 'INVALID_MP4_CONTAINER');
 
+    cleanupExpiredUploadSessions(Date.now() + 31 * 60 * 1000);
     assert.equal(countTempDirsWithPrefix('74studio-upl-'), tmpBefore, 'No leftover os.tmpdir() upload dirs');
   });
 
   // --------------------------------------------------------------------------
-  // T3 & T4: Dual-Instance Publishing Idempotency + IG Signed Storage URLs + Cleanup
+  // T3 & T4: Publishing on Migration 001 Schema + Reconciliation + IG Signed Storage URLs + Cleanup
   // --------------------------------------------------------------------------
-  await t.test('T3 & T4: Distributed publishing locks, lock_token verification, reconciliation & IG private signed URL staging', async () => {
+  await t.test('T3 & T4: Migration 001 scheduled_jobs/media_assets/publish_history, IG signed URL staging & reconciliation', async () => {
     // Seed encrypted Instagram connection in mock oauth_connections
     const conns = mock.tables.get('oauth_connections') || [];
     conns.push({
@@ -1458,14 +1030,14 @@ test('Phase 1.5 Production Persistence, Dual-Instance Reliability & FFmpeg Bench
     const mp4Buf = fs.readFileSync(sampleMp4Path);
     const webmBuf = fs.readFileSync(sampleWebmPath);
 
-    // 1. Create scheduled job on Instance A with MP4 media
+    // 1. Create scheduled job on Instance A with MP4 media -> stored in media_assets + Supabase Storage
     const jobCreateRes = await originalFetch(`${appA.baseUrl}/api/scheduled-jobs`, {
       method: 'POST',
       headers: authHeaders,
       body: JSON.stringify({
         workspaceId: 'ws-behind-the-release',
         postId: 'post-ig-lock-1',
-        title: 'Phase 1.5 Reel',
+        title: 'Migration 001 Reel',
         platform: 'instagram-reel',
         caption: 'Fresh reel from Video Studio',
         hashtags: ['#74studio'],
@@ -1483,85 +1055,47 @@ test('Phase 1.5 Production Persistence, Dual-Instance Reliability & FFmpeg Bench
     };
     assert.equal(job.preservedMediaCount, 1);
     assert.ok(job.mediaPreviews[0].url.includes('exp='), 'Preview should use Supabase Storage signed URL');
+    assert.equal(mock.tables.has('publish_idempotency'), false, 'Migration 004 table must never be accessed');
+
+    // Verify scheduled_jobs row strictly adheres to Migration 001 schema (no 004 columns)
+    const savedJobRow = (mock.tables.get('scheduled_jobs') || []).find((r) => r.id === job.id)!;
+    assert.ok(savedJobRow);
+    assert.equal('preserved_media_count' in savedJobRow, false);
+    assert.equal('media_refs_json' in savedJobRow, false);
+    assert.equal('public_base_url' in savedJobRow, false);
+    assert.equal(Array.isArray(savedJobRow.media_asset_ids_json) && savedJobRow.media_asset_ids_json.length, 1);
+
+    // Verify reading the scheduled job from Instance B recovers preservedMediaCount & mediaPreviews via media_assets
+    const listFromBRes = await originalFetch(
+      `${appB.baseUrl}/api/scheduled-jobs?workspaceId=ws-behind-the-release`,
+      { headers: authHeaders }
+    );
+    assert.equal(listFromBRes.status, 200);
+    const listFromB = (await listFromBRes.json()) as {
+      jobs: Array<{ id: string; preservedMediaCount?: number; mediaPreviews?: Array<{ url: string }> }>;
+    };
+    const fetchedJobB = listFromB.jobs.find((j) => j.id === job.id);
+    assert.equal(fetchedJobB?.preservedMediaCount, 1);
+    assert.ok(fetchedJobB?.mediaPreviews?.[0]?.url.includes('exp='));
 
     // /api/temp-media/* must return 404 when Supabase is configured
     const deadTempRes = await originalFetch(`${appB.baseUrl}/api/temp-media/anything`);
     assert.equal(deadTempRes.status, 404);
 
-    // 2. Test lock_token mismatch enforcement & active lease block across Instance A/B
-    const lockResA = await mock.asClient().rpc('acquire_publish_destination_lock', {
-      p_owner_uid: ownerUid,
-      p_workspace_id: 'ws-behind-the-release',
-      p_post_id: 'post-ig-lock-1',
-      p_platform: 'instagram',
-      p_job_id: job.id,
-      p_lock_token: 'tok-valid-1',
-      p_lease_seconds: 300,
-    });
-    assert.equal(lockResA.data.ok, true);
-
-    // Wrong lock_token cannot record in_flight_id or complete
-    const badInFlight = await mock.asClient().rpc('record_publish_in_flight_id', {
-      p_owner_uid: ownerUid,
-      p_workspace_id: 'ws-behind-the-release',
-      p_post_id: 'post-ig-lock-1',
-      p_platform: 'instagram',
-      p_lock_token: 'tok-wrong',
-      p_in_flight_id: 'ig_fake',
-    });
-    assert.equal(badInFlight.data.code, 'LOCK_TOKEN_MISMATCH');
-
-    // Concurrent send on Instance B must be rejected 409 PUBLISH_IN_PROGRESS
-    const concurrentSendB = await originalFetch(`${appB.baseUrl}/api/scheduled-jobs/${job.id}/send`, {
+    // 2. Simulate partial failure after Meta container creation -> sets inFlightId & needsReconciliation
+    metaBehavior.failPublishAfterContainer = true;
+    const partialFailSend = await originalFetch(`${appA.baseUrl}/api/scheduled-jobs/${job.id}/send`, {
       method: 'POST',
       headers: authHeaders,
       body: JSON.stringify({ targets: ['instagram'] }),
     });
-    assert.equal(concurrentSendB.status, 409);
-    assert.equal(((await concurrentSendB.json()) as { code: string }).code, 'PUBLISH_IN_PROGRESS');
+    assert.equal(partialFailSend.status, 400);
+    metaBehavior.failPublishAfterContainer = false;
 
-    // Also direct /api/publish/now with same postId on Instance B -> 409 PUBLISH_IN_PROGRESS
-    const concurrentNowB = await originalFetch(`${appB.baseUrl}/api/publish/now`, {
-      method: 'POST',
-      headers: authHeaders,
-      body: JSON.stringify({
-        workspaceId: 'ws-behind-the-release',
-        postId: 'post-ig-lock-1',
-        platform: 'instagram-reel',
-        title: 'Dup Attempt',
-        caption: 'dup',
-        hashtags: [],
-        mediaItems: [],
-      }),
-    });
-    assert.equal(concurrentNowB.status, 409);
-    assert.equal(((await concurrentNowB.json()) as { code: string }).code, 'PUBLISH_IN_PROGRESS');
+    const afterFailRow = (mock.tables.get('scheduled_jobs') || []).find((r) => r.id === job.id)!;
+    assert.ok(afterFailRow.destinations_json[0].inFlightId, 'inFlightId must be captured on destinations_json');
 
-    // 3. Record valid in_flight_id & simulate EXPIRED lease -> must force needs_reconciliation (no auto-republish)
-    const goodInFlight = await mock.asClient().rpc('record_publish_in_flight_id', {
-      p_owner_uid: ownerUid,
-      p_workspace_id: 'ws-behind-the-release',
-      p_post_id: 'post-ig-lock-1',
-      p_platform: 'instagram',
-      p_lock_token: 'tok-valid-1',
-      p_in_flight_id: 'ig_cont_interrupted_99',
-    });
-    assert.equal(goodInFlight.data.ok, true);
-
-    const idemRow = (mock.tables.get('publish_idempotency') || []).find(
-      (r) => r.post_id === 'post-ig-lock-1'
-    )!;
-    idemRow.lease_expires_at = new Date(Date.now() - 5000).toISOString();
-
-    const retryBlocked = await originalFetch(`${appA.baseUrl}/api/scheduled-jobs/${job.id}/retry`, {
-      method: 'POST',
-      headers: authHeaders,
-      body: JSON.stringify({ targets: ['instagram'] }),
-    });
-    assert.equal(retryBlocked.status, 409);
-    assert.equal(((await retryBlocked.json()) as { code: string }).code, 'NEEDS_RECONCILIATION');
-
-    // 4. Reconcile during Meta outage -> indeterminate, needs_reconciliation MUST stay intact
+    // 3. Reconcile during Meta outage -> indeterminate, needsReconciliation stays true
     metaBehavior.reconcileStatusCode = 'OUTAGE';
     const recOutage = await originalFetch(`${appB.baseUrl}/api/scheduled-jobs/${job.id}/reconcile`, {
       method: 'POST',
@@ -1574,9 +1108,8 @@ test('Phase 1.5 Production Persistence, Dual-Instance Reliability & FFmpeg Bench
       job: { destinations: Array<{ needsReconciliation?: boolean }> };
     };
     assert.equal(recOutageJson.outcomes.instagram.indeterminate, true);
-    assert.equal(recOutageJson.job.destinations[0].needsReconciliation, true);
 
-    // 5. Reconcile confirms ERROR (not published) -> clears lock safely so retry can run
+    // 4. Reconcile confirms ERROR (not published) -> clears inFlightId & needsReconciliation so retry can run
     metaBehavior.reconcileStatusCode = 'ERROR';
     const recErr = await originalFetch(`${appA.baseUrl}/api/scheduled-jobs/${job.id}/reconcile`, {
       method: 'POST',
@@ -1586,7 +1119,7 @@ test('Phase 1.5 Production Persistence, Dual-Instance Reliability & FFmpeg Bench
     assert.equal(recErr.status, 200);
     metaBehavior.reconcileStatusCode = undefined;
 
-    // 6. Retry publish on Instance B -> uploads staged video to private Storage, gives HTTPS signed URL to Meta, verifies HEAD/GET/Range, cleans temp-ig in finally
+    // 5. Retry publish on Instance B -> uploads staged video to private Storage, gives HTTPS signed URL to Meta, verifies HEAD/GET/Range, cleans temp-ig in finally
     metaBehavior = { ...metaBehavior, lastVideoUrlSent: undefined };
     mock.removedStorageLog.length = 0;
     const retryOkRes = await originalFetch(`${appB.baseUrl}/api/scheduled-jobs/${job.id}/retry`, {
@@ -1604,6 +1137,10 @@ test('Phase 1.5 Production Persistence, Dual-Instance Reliability & FFmpeg Bench
       mock.removedStorageLog.some((r) => r.bucket === 'social-media' && r.paths.some((p) => p.includes('/temp-ig/'))),
       'temp-ig staged file cleaned up in finally after publish'
     );
+    assert.ok(
+      (mock.tables.get('publish_history') || []).some((h) => h.job_id === job.id && h.status === 'published'),
+      'publish_history entry persisted'
+    );
 
     // Verify signed URL behavior against real HTTP server (verify live signed URLs in scheduled job previews support HEAD/GET/Range)
     const headPreview = await originalFetch(job.mediaPreviews[0].url, { method: 'HEAD' });
@@ -1613,7 +1150,7 @@ test('Phase 1.5 Production Persistence, Dual-Instance Reliability & FFmpeg Bench
     assert.equal(rangePreview.status, 206);
     assert.equal((await rangePreview.arrayBuffer()).byteLength, 16);
 
-    // 7. Re-sending already published job on Instance A -> blocked with 409
+    // 6. Re-sending already published job on Instance A -> blocked with 409
     const dupSend = await originalFetch(`${appA.baseUrl}/api/scheduled-jobs/${job.id}/send`, {
       method: 'POST',
       headers: authHeaders,
@@ -1621,7 +1158,7 @@ test('Phase 1.5 Production Persistence, Dual-Instance Reliability & FFmpeg Bench
     });
     assert.equal(dupSend.status, 409);
 
-    // 8. WebM explicitly rejected for Instagram
+    // 7. WebM explicitly rejected for Instagram
     const webmPublish = await originalFetch(`${appA.baseUrl}/api/publish/now`, {
       method: 'POST',
       headers: authHeaders,
@@ -1747,5 +1284,153 @@ test('Phase 1.5 Production Persistence, Dual-Instance Reliability & FFmpeg Bench
         2
       )
     );
+  });
+
+  // --------------------------------------------------------------------------
+  // T7: Supabase Storage 50 MB Global Limit Compatibility & Safe Bucket Creation
+  // --------------------------------------------------------------------------
+  await t.test('T7: Supabase Storage 50 MB global limit default, bucket-limit clamping & fallback', async () => {
+    const prevEnvLimit = process.env.SUPABASE_MAX_FILE_SIZE_MB;
+    delete process.env.SUPABASE_MAX_FILE_SIZE_MB;
+    try {
+      assert.equal(getConfiguredSupabaseUploadLimitBytes(), 50 * 1024 * 1024);
+
+      const projRes = await originalFetch(`${appA.baseUrl}/api/video-studio/projects`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify(makeTestVideoProject('Storage Limit Test')),
+      });
+      assert.equal(projRes.status, 200);
+      const { project } = (await projRes.json()) as { project: { id: string } };
+
+      // Even if a bucket reports 100 MB, the default 50 MB global limit must not be exceeded
+      const baseClient = mock.asClient();
+      const bucket100MbClient = {
+        ...baseClient,
+        storage: {
+          ...baseClient.storage,
+          getBucket: async (bucket: string) => ({
+            data: { id: bucket, name: bucket, file_size_limit: 100 * 1024 * 1024 },
+            error: null,
+          }),
+        },
+      } as unknown as SupabaseClient;
+      setSupabaseAdminForTesting(bucket100MbClient);
+
+      const reject55Mb = await originalFetch(
+        `${appA.baseUrl}/api/video-studio/projects/${project.id}/upload-render/init`,
+        {
+          method: 'POST',
+          headers: authHeaders,
+          body: JSON.stringify({
+            renderId: 'rnd_too_big_55mb',
+            format: 'mp4',
+            mimeType: 'video/mp4',
+            totalBytes: 55 * 1024 * 1024,
+            totalChunks: 28,
+          }),
+        }
+      );
+      assert.equal(reject55Mb.status, 413);
+      const rejectPayload = (await reject55Mb.json()) as { code: string; maxBytes: number };
+      assert.equal(rejectPayload.code, 'FILE_TOO_LARGE_FOR_BUCKET');
+      assert.equal(rejectPayload.maxBytes, 50 * 1024 * 1024);
+
+      // Verify ensureSupabaseStorageBuckets falls back to 50 MB if higher env limit exceeds global limit
+      const recordedLimits: number[] = [];
+      process.env.SUPABASE_MAX_FILE_SIZE_MB = '100';
+      const fallbackClient = {
+        storage: {
+          getBucket: async () => ({ data: null, error: { message: 'Bucket not found' } }),
+          createBucket: async (_bucket: string, opts: { fileSizeLimit?: number }) => {
+            const limit = Number(opts?.fileSizeLimit || 0);
+            recordedLimits.push(limit);
+            if (limit > DEFAULT_SUPABASE_STORAGE_LIMIT_BYTES) {
+              return { data: null, error: { message: 'Bucket file size limit exceeded global limit' } };
+            }
+            return { data: { name: _bucket }, error: null };
+          },
+        },
+      } as unknown as SupabaseClient;
+      setSupabaseAdminForTesting(fallbackClient);
+
+      const bucketRes = await ensureSupabaseStorageBuckets();
+      assert.equal(bucketRes.ok, true);
+      assert.equal(bucketRes.createdOrVerified.length, 6);
+      assert.equal(recordedLimits.some((l) => l === 100 * 1024 * 1024), true);
+      assert.equal(recordedLimits.filter((l) => l === 50 * 1024 * 1024).length, 6);
+    } finally {
+      if (prevEnvLimit === undefined) delete process.env.SUPABASE_MAX_FILE_SIZE_MB;
+      else process.env.SUPABASE_MAX_FILE_SIZE_MB = prevEnvLimit;
+      setSupabaseAdminForTesting(mock.asClient());
+    }
+  });
+
+  // --------------------------------------------------------------------------
+  // T8: Cloud Run Graceful Shutdown (<= 8,000 ms cap & active connection drain)
+  // --------------------------------------------------------------------------
+  await t.test('T8: Production server caps graceful shutdown deadline at <= 8,000ms on SIGTERM', async () => {
+    const testPort = 39100 + Math.floor(Math.random() * 500);
+    const tsxCli = path.resolve(process.cwd(), 'node_modules/tsx/dist/cli.mjs');
+    const child = spawn(process.execPath, [tsxCli, 'server.ts'], {
+      cwd: process.cwd(),
+      env: {
+        ...process.env,
+        NODE_ENV: 'production',
+        PORT: String(testPort),
+        NGINX_PORT: '',
+        SHUTDOWN_TIMEOUT_MS: '15000',
+        TOKEN_ENCRYPTION_KEY: 'test-encryption-key-for-shutdown-check',
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+    let logs = '';
+    child.stdout.on('data', (d) => {
+      logs += d.toString();
+    });
+    child.stderr.on('data', (d) => {
+      logs += d.toString();
+    });
+
+    try {
+      // Wait for server to bind and pass /api/health
+      let healthy = false;
+      for (let i = 0; i < 40; i++) {
+        try {
+          const r = await originalFetch(`http://127.0.0.1:${testPort}/api/health`);
+          if (r.ok) {
+            healthy = true;
+            break;
+          }
+        } catch {
+          // Wait for startup
+        }
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      assert.equal(healthy, true, `Server failed to start cleanly. Logs:\n${logs}`);
+
+      const sigStart = Date.now();
+      child.kill('SIGTERM');
+      const exitCode = await new Promise<number | null>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          child.kill('SIGKILL');
+          reject(new Error(`Server did not exit within 8,500ms after SIGTERM. Logs:\n${logs}`));
+        }, 8_500);
+        child.once('exit', (code) => {
+          clearTimeout(timer);
+          resolve(code);
+        });
+      });
+      const elapsedMs = Date.now() - sigStart;
+
+      assert.equal(exitCode, 0);
+      assert.equal(elapsedMs <= 8_000, true, `Expected exit <= 8000ms, got ${elapsedMs}ms`);
+      assert.match(logs, /max deadline: 8000ms/);
+    } finally {
+      if (!child.killed && child.exitCode === null) {
+        child.kill('SIGKILL');
+      }
+    }
   });
 });

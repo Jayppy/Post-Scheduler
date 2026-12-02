@@ -15,12 +15,19 @@ import {
   Redo2,
   RefreshCw,
   Send,
+  Share2,
   Trash2,
   Undo2,
   X,
 } from 'lucide-react';
 import { useStudio } from '../../context/StudioContext';
 import { aiClient, AiApiError } from '../../services/aiClient';
+import { buildRichYouTubeTags } from '../../utils/youtubeTags';
+import {
+  buildCaptionWithHashtags,
+  canUseNativeShare,
+  shareToAndroidApps,
+} from '../../utils/mobileShare';
 import {
   computeCarouselExportHash,
   exportAllSlidesToPngBlobs,
@@ -408,12 +415,64 @@ export const CarouselEditorView: React.FC = () => {
         title: project.title,
         platform: 'instagram-carousel',
         caption: carousel.suggestedCaption || `${project.title} — created in ${activeWorkspace.name}.`,
-        hashtags: carousel.suggestedHashtags || ['#BehindTheRelease', '#MusicIndustry'],
+        hashtags: buildRichYouTubeTags({
+          title: project.title,
+          caption: carousel.suggestedCaption,
+          existingTags: carousel.suggestedHashtags,
+          platform: 'instagram-carousel',
+          minCount: 15,
+          targetCount: 16,
+          asHashtags: true,
+        }),
         mediaAssetIds: savedAssets.map((a) => a.id),
         sourceProjectId: project.id,
       });
     } catch (err) {
       notify('error', 'Failed to prepare Instagram post', err instanceof Error ? err.message : '');
+    } finally {
+      setIsExporting(false);
+      setExportProgress('');
+    }
+  };
+
+  const handleShareCarouselOnPhone = async () => {
+    setIsExporting(true);
+    try {
+      const { slides } = await executeRenderAndRecord('carousel-png');
+      const slug = project.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 32) || 'slides';
+      const files = slides.map(
+        (s) =>
+          new File([s.blob], `${slug}_${s.filename}`, {
+            type: s.blob.type || 'image/png',
+          })
+      );
+      const captionText =
+        carousel.suggestedCaption || `${project.title} — created in ${activeWorkspace.name}.`;
+      const richTags = buildRichYouTubeTags({
+        title: project.title,
+        caption: captionText,
+        existingTags: carousel.suggestedHashtags,
+        platform: 'instagram-carousel',
+        minCount: 15,
+        targetCount: 16,
+        asHashtags: true,
+      });
+      const res = await shareToAndroidApps({
+        title: project.title,
+        text: buildCaptionWithHashtags(captionText, richTags),
+        files,
+      });
+      if (res.method === 'files') {
+        notify(
+          'success',
+          'Opened Android Share sheet',
+          res.copiedText ? 'Caption & hashtags copied to clipboard too.' : undefined
+        );
+      } else if (res.method === 'clipboard') {
+        notify('success', 'Copied caption & hashtags', 'Paste into Instagram on your phone.');
+      }
+    } catch (err) {
+      notify('error', 'Failed to share slides', err instanceof Error ? err.message : '');
     } finally {
       setIsExporting(false);
       setExportProgress('');
@@ -434,7 +493,15 @@ export const CarouselEditorView: React.FC = () => {
         title: project.title,
         platform: 'instagram-carousel',
         caption: carousel.suggestedCaption || project.title,
-        hashtags: carousel.suggestedHashtags || ['#BehindTheRelease'],
+        hashtags: buildRichYouTubeTags({
+          title: project.title,
+          caption: carousel.suggestedCaption,
+          existingTags: carousel.suggestedHashtags,
+          platform: 'instagram-carousel',
+          minCount: 15,
+          targetCount: 16,
+          asHashtags: true,
+        }),
         mediaAssetIds: savedAssets.map((a) => a.id),
         scheduledDate: calDate,
         scheduledTime: calTime,
@@ -861,6 +928,18 @@ export const CarouselEditorView: React.FC = () => {
               <Send className="w-3.5 h-3.5" />
               <span>Create Instagram Post</span>
             </button>
+
+            {canUseNativeShare() && (
+              <button
+                type="button"
+                disabled={isExporting}
+                onClick={handleShareCarouselOnPhone}
+                className="w-full py-2 px-3 rounded-md border border-emerald-500/40 bg-emerald-950/25 hover:bg-emerald-950/40 text-xs font-medium text-emerald-200 flex items-center justify-center gap-1.5 disabled:opacity-50"
+              >
+                <Share2 className="w-3.5 h-3.5" />
+                <span>Share Slides on Phone</span>
+              </button>
+            )}
 
             <button
               type="button"

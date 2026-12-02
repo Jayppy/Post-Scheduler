@@ -12,9 +12,18 @@ import {
   Loader2,
   Save,
   Send,
+  Share2,
+  Sparkles,
+  Upload,
   X,
   Youtube,
 } from 'lucide-react';
+import { buildRichYouTubeTags, parseTagInput, toHashtag } from '../../utils/youtubeTags';
+import {
+  buildCaptionWithHashtags,
+  canUseNativeShare,
+  shareToAndroidApps,
+} from '../../utils/mobileShare';
 import { useStudio } from '../../context/StudioContext';
 import { useFirebase } from '../../context/FirebaseContext';
 import { getMediaBlob } from '../../services/idb';
@@ -49,6 +58,7 @@ export const PostComposerView: React.FC = () => {
     workspaceCampaigns,
     composerDraft,
     setComposerDraft,
+    addMediaAsset,
     savePost,
     setNavSection,
     notify,
@@ -71,8 +81,16 @@ export const PostComposerView: React.FC = () => {
     composerDraft?.platform || 'instagram-carousel'
   );
   const [caption, setCaption] = useState(composerDraft?.caption || '');
-  const [hashtagsText, setHashtagsText] = useState(
-    (composerDraft?.hashtags || ['#BehindTheRelease']).join(' ')
+  const [hashtagsText, setHashtagsText] = useState(() =>
+    buildRichYouTubeTags({
+      title: composerDraft?.title,
+      caption: composerDraft?.caption,
+      existingTags: composerDraft?.hashtags || ['#BehindTheRelease'],
+      platform: composerDraft?.platform || 'youtube-shorts',
+      minCount: 15,
+      targetCount: 16,
+      asHashtags: true,
+    }).join(' ')
   );
   const [youtubePrivacyStatus, setYoutubePrivacyStatus] = useState<YouTubePrivacyStatus>(
     composerDraft?.youtubePrivacyStatus || 'public'
@@ -92,6 +110,8 @@ export const PostComposerView: React.FC = () => {
   const [previewUrls, setPreviewUrls] = useState<Record<string, string>>({});
   const [connStatus, setConnStatus] = useState<IntegrationsStatusResponse | null>(null);
   const [submitting, setSubmitting] = useState<'schedule' | 'draft' | null>(null);
+  const [uploadingPhoneMedia, setUploadingPhoneMedia] = useState(false);
+  const [sharingOnPhone, setSharingOnPhone] = useState(false);
   const [lastError, setLastError] = useState<string | null>(null);
   const [lastPublishedUrls, setLastPublishedUrls] = useState<string[]>([]);
   const [sendModalOpen, setSendModalOpen] = useState(false);
@@ -104,7 +124,16 @@ export const PostComposerView: React.FC = () => {
     setTitle(composerDraft.title);
     setDestination(composerDraft.platform);
     setCaption(composerDraft.caption);
-    setHashtagsText(composerDraft.hashtags.join(' '));
+    const expandedDraftTags = buildRichYouTubeTags({
+      title: composerDraft.title,
+      caption: composerDraft.caption,
+      existingTags: composerDraft.hashtags,
+      platform: composerDraft.platform,
+      minCount: 15,
+      targetCount: 16,
+      asHashtags: true,
+    });
+    setHashtagsText(expandedDraftTags.join(' '));
     setAttachedIds(composerDraft.mediaAssetIds);
     setYoutubePrivacyStatus(composerDraft.youtubePrivacyStatus || 'public');
     const nextTz = composerDraft.timezone || DEFAULT_PUBLISHING_TIMEZONE;
@@ -221,10 +250,24 @@ export const PostComposerView: React.FC = () => {
   };
 
   const parsedHashtags = () =>
-    hashtagsText
-      .split(/\s+/)
-      .map((t) => (t.startsWith('#') ? t : `#${t}`))
+    parseTagInput(hashtagsText)
+      .map((t) => toHashtag(t) || t)
       .filter((t) => t.length > 1);
+
+  const tagCount = parsedHashtags().length;
+
+  const handleGenerateRichTags = () => {
+    const generated = buildRichYouTubeTags({
+      title: title || activeWorkspace.name,
+      caption,
+      existingTags: parseTagInput(hashtagsText),
+      platform: primaryPlatform,
+      minCount: 15,
+      targetCount: 18,
+      asHashtags: true,
+    });
+    setHashtagsText(generated.join(' '));
+  };
 
   const syncCloudSnapshot = async () => {
     if (!user || !user.emailVerified) return;
@@ -378,6 +421,98 @@ export const PostComposerView: React.FC = () => {
     setSendModalOpen(true);
   };
 
+  const handleUploadFromPhone = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    setUploadingPhoneMedia(true);
+    setLastError(null);
+    try {
+      const addedIds: string[] = [];
+      for (const file of Array.from(files)) {
+        const isVideo =
+          file.type.startsWith('video/') || /\.(mp4|mov|webm|m4v)$/i.test(file.name);
+        const asset: MediaAsset = {
+          id: createId('media'),
+          workspaceId: activeWorkspace.id,
+          name: file.name || `phone-${Date.now()}`,
+          mediaType: isVideo ? 'video' : 'image',
+          mimeType: file.type || (isVideo ? 'video/mp4' : 'image/jpeg'),
+          blobKey: createId('blob'),
+          createdAt: new Date().toISOString(),
+        };
+        await addMediaAsset(asset, file);
+        addedIds.push(asset.id);
+      }
+      if (addedIds.length > 0) {
+        setAttachedIds((prev) => [...prev, ...addedIds]);
+        notify(
+          'success',
+          `Attached ${addedIds.length} ${addedIds.length === 1 ? 'file' : 'files'}`,
+          `Saved to ${activeWorkspace.name} Media Library.`
+        );
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not attach media from phone.';
+      setLastError(msg);
+      notify('error', 'Phone upload failed', msg);
+    } finally {
+      setUploadingPhoneMedia(false);
+    }
+  };
+
+  const handleShareOnPhone = async () => {
+    if (!title.trim() && !caption.trim() && attachedAssets.length === 0) {
+      setLastError('Add a caption or attach media before sharing on your phone.');
+      return;
+    }
+    setSharingOnPhone(true);
+    setLastError(null);
+    try {
+      const files: File[] = [];
+      for (const asset of attachedAssets) {
+        const blob = await getMediaBlob(asset.blobKey).catch(() => null);
+        if (!blob) continue;
+        files.push(
+          new File([blob], asset.name, {
+            type: asset.mimeType || blob.type || 'application/octet-stream',
+          })
+        );
+      }
+      const shareText = buildCaptionWithHashtags(caption, parsedHashtags());
+      const res = await shareToAndroidApps({
+        title: title.trim() || `${activeWorkspace.name} Post`,
+        text: shareText,
+        files,
+      });
+      if (res.method === 'files') {
+        notify(
+          'success',
+          'Opened Android Share sheet',
+          res.copiedText
+            ? 'Caption & hashtags also copied to clipboard — paste straight into Instagram or YouTube.'
+            : undefined
+        );
+      } else if (res.method === 'text') {
+        notify(
+          'info',
+          'Shared caption & hashtags',
+          files.length > 0
+            ? 'Your browser only shared text; download or attach the saved media if needed.'
+            : undefined
+        );
+      } else if (res.method === 'clipboard') {
+        notify(
+          'success',
+          'Copied caption & hashtags',
+          'Paste into Instagram or YouTube on your phone.'
+        );
+      }
+    } catch (err) {
+      notify('error', 'Share failed', err instanceof Error ? err.message : '');
+    } finally {
+      setSharingOnPhone(false);
+    }
+  };
+
   const modalInput: SendModalInput = useMemo(
     () => ({
       id: editingJobId,
@@ -520,13 +655,35 @@ export const PostComposerView: React.FC = () => {
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-zinc-300 mb-1.5">
-              Hashtags / YouTube Tags
-            </label>
-            <input
-              type="text"
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+              <label className="block text-xs font-medium text-zinc-300">
+                Hashtags / YouTube Tags
+              </label>
+              <div className="flex items-center gap-2">
+                <span
+                  className={`text-[11px] font-mono tabular-nums ${
+                    targetDestPlatforms.includes('youtube') && tagCount <= 12
+                      ? 'text-amber-300'
+                      : 'text-emerald-300'
+                  }`}
+                >
+                  {tagCount} tags {targetDestPlatforms.includes('youtube') ? '(13+ recommended for YouTube)' : ''}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleGenerateRichTags}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-zinc-700 bg-[#09090b] hover:border-amber-500/60 text-[11px] text-amber-300 font-medium"
+                >
+                  <Sparkles className="w-3 h-3" />
+                  <span>Generate 15+ Tags</span>
+                </button>
+              </div>
+            </div>
+            <textarea
+              rows={2}
               value={hashtagsText}
               onChange={(e) => setHashtagsText(e.target.value)}
+              placeholder="Separate tags with spaces or commas (15+ recommended for YouTube Shorts visibility)..."
               className="w-full px-3 py-2 rounded bg-[#09090b] border border-zinc-800 text-xs font-mono text-zinc-200"
             />
           </div>
@@ -711,6 +868,22 @@ export const PostComposerView: React.FC = () => {
               <span>{submitting === 'draft' ? 'Saving...' : 'Save Draft'}</span>
             </button>
 
+            {canUseNativeShare() && (
+              <button
+                type="button"
+                disabled={submitting !== null || sharingOnPhone}
+                onClick={handleShareOnPhone}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md border border-emerald-500/40 bg-emerald-950/25 text-xs font-medium text-emerald-200 hover:bg-emerald-950/40 disabled:opacity-50"
+              >
+                {sharingOnPhone ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Share2 className="w-3.5 h-3.5" />
+                )}
+                <span>{sharingOnPhone ? 'Preparing...' : 'Share on Phone'}</span>
+              </button>
+            )}
+
             {editingPostId && (
               <button
                 type="button"
@@ -731,13 +904,34 @@ export const PostComposerView: React.FC = () => {
         {/* Attached Media Preview & Media Library Picker */}
         <div className="lg:col-span-5 space-y-4">
           <div className="p-5 rounded-xl bg-[#111114] border border-zinc-800 space-y-3">
-            <div className="text-xs font-semibold text-zinc-100">
-              Attached Media Order ({attachedAssets.length})
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-zinc-100">
+                Attached Media Order ({attachedAssets.length})
+              </div>
+              <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-zinc-700 bg-[#09090b] hover:border-zinc-500 text-[11px] font-medium text-zinc-200 cursor-pointer">
+                {uploadingPhoneMedia ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Upload className="w-3.5 h-3.5" />
+                )}
+                <span>{uploadingPhoneMedia ? 'Adding...' : 'Upload from Phone'}</span>
+                <input
+                  type="file"
+                  accept="image/*,video/*"
+                  multiple
+                  disabled={uploadingPhoneMedia}
+                  onChange={(e) => {
+                    handleUploadFromPhone(e.target.files);
+                    e.currentTarget.value = '';
+                  }}
+                  className="hidden"
+                />
+              </label>
             </div>
 
             {attachedAssets.length === 0 ? (
               <div className="p-6 rounded-lg border border-dashed border-zinc-800 text-center text-xs text-zinc-500">
-                Select slides or exported videos below, or send directly from Carousel / Reels Studio.
+                Select slides or exported videos below, upload from your phone, or send directly from Carousel / Reels Studio.
               </div>
             ) : (
               <div className="grid grid-cols-3 gap-2">

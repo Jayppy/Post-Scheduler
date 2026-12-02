@@ -32,6 +32,7 @@ export const CartoonAssetLibrary: React.FC<CartoonAssetLibraryProps> = ({
         width="1080"
         height="1920"
         viewBox="0 0 1080 1920"
+        preserveAspectRatio="xMidYMid slice"
         style={{ position: 'absolute', inset: 0, width: '100%', height: '100%' }}
       >
         <defs>
@@ -107,8 +108,32 @@ export const CartoonAssetLibrary: React.FC<CartoonAssetLibraryProps> = ({
         {config.backgroundPreset === 'mobile-analytics' && (
           <g>
             <rect width="1080" height="1920" fill="#090d14" />
+            <rect width="1080" height="1920" fill="url(#stageGlow)" />
             <rect x={220} y={420} width={640} height={1120} rx={54} fill="#111827" stroke="#334155" strokeWidth={6} />
             <rect x={440} y={452} width={200} height={16} rx={8} fill="#1e293b" />
+          </g>
+        )}
+
+        {(config.backgroundPreset === 'minimal-dark' ||
+          !['recording-studio', 'vocal-booth', 'desk-setup', 'stage-spotlight', 'mobile-analytics'].includes(
+            config.backgroundPreset
+          )) && (
+          <g>
+            <rect width="1080" height="1920" fill="#09090d" />
+            <rect width="1080" height="1920" fill="url(#stageGlow)" />
+            {[0, 1, 2, 3, 4].map((ring) => (
+              <circle
+                key={ring}
+                cx={540}
+                cy={980 + floatY * 0.5}
+                r={170 + ring * 115 + Math.sin(t * 2 + ring) * 10}
+                fill="none"
+                stroke={config.accentColor}
+                strokeWidth={2}
+                opacity={0.18 - ring * 0.025}
+              />
+            ))}
+            <line x1={96} y1={1460} x2={984} y2={1460} stroke="#27272a" strokeWidth={3} />
           </g>
         )}
 
@@ -133,12 +158,46 @@ export const CartoonAssetLibrary: React.FC<CartoonAssetLibraryProps> = ({
           </g>
         )}
 
+        {config.props.includes('laptop-daw') && (
+          <g transform={`translate(140, ${1110 + floatY * 0.35})`}>
+            <rect x={0} y={0} width={280} height={175} rx={14} fill="#14141c" stroke={config.accentColor} strokeWidth={3} />
+            <rect x={18} y={20} width={244} height={34} rx={6} fill="#1f1f2b" />
+            <rect x={18} y={66} width={180} height={24} rx={5} fill={config.accentColor} opacity={0.75} />
+            <rect x={18} y={100} width={220} height={24} rx={5} fill="#38bdf8" opacity={0.65} />
+            <rect x={18} y={134} width={145} height={20} rx={5} fill="#34d399" opacity={0.65} />
+            <rect x={-16} y={176} width={312} height={18} rx={7} fill="#3f3f46" />
+          </g>
+        )}
+
         {config.props.includes('vinyl-record') && (
           <g transform={`translate(820, ${620 + floatY}) rotate(${t * 36})`}>
             <circle cx={0} cy={0} r={96} fill="#111113" stroke="#3f3f46" strokeWidth={4} />
             <circle cx={0} cy={0} r={66} fill="none" stroke="#27272a" strokeWidth={2} />
             <circle cx={0} cy={0} r={28} fill={config.accentColor} />
             <circle cx={0} cy={0} r={7} fill="#09090b" />
+          </g>
+        )}
+
+        {config.props.includes('stream-counter') && (
+          <g transform={`translate(110, ${560 + floatY * 0.4})`}>
+            <rect x={0} y={0} width={250} height={106} rx={18} fill="#11131b" stroke={config.accentColor} strokeWidth={3} />
+            <text x={24} y={40} fill="#a1a1aa" fontSize="22" fontWeight="600" fontFamily="JetBrains Mono, monospace">
+              LIVE STREAMS
+            </text>
+            <text x={24} y={84} fill="#fafafa" fontSize="40" fontWeight="800" fontFamily="JetBrains Mono, monospace">
+              {Math.round(12400 + t * 420).toLocaleString()}
+            </text>
+          </g>
+        )}
+
+        {config.props.includes('phone-ui') && (
+          <g transform={`translate(760, ${760 - floatY * 0.4})`}>
+            <rect x={0} y={0} width={170} height={290} rx={24} fill="#111827" stroke="#52525b" strokeWidth={4} />
+            <rect x={54} y={16} width={62} height={8} rx={4} fill="#334155" />
+            <rect x={20} y={46} width={130} height={82} rx={12} fill="#1e293b" stroke={config.accentColor} strokeWidth={2} />
+            <rect x={20} y={144} width={130} height={22} rx={6} fill={config.accentColor} opacity={0.8} />
+            <rect x={20} y={180} width={96} height={18} rx={6} fill="#334155" />
+            <rect x={20} y={212} width={114} height={18} rx={6} fill="#334155" />
           </g>
         )}
 
@@ -196,25 +255,6 @@ export const CartoonAssetLibrary: React.FC<CartoonAssetLibraryProps> = ({
           </g>
         )}
       </svg>
-
-      {/* Optional User-Uploaded Scene Image Overlay */}
-      {config.customImageUrl && (
-        <img
-          src={config.customImageUrl}
-          alt="Custom scene reference"
-          style={{
-            position: 'absolute',
-            right: 72,
-            top: 520,
-            width: 340,
-            height: 340,
-            objectFit: 'cover',
-            borderRadius: 24,
-            border: `3px solid ${config.accentColor}`,
-            boxShadow: '0 24px 60px rgba(0,0,0,0.65)',
-          }}
-        />
-      )}
     </div>
   );
 };

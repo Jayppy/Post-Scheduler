@@ -187,11 +187,12 @@ function estimateTokens(text: string): number {
 }
 
 // 1. GOOGLE GEMINI ADAPTER
-export function createGeminiClient(): GoogleGenAI | null {
+export function createGeminiClient(apiVersion?: string): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') return null;
   return new GoogleGenAI({
     apiKey,
+    ...(apiVersion ? { apiVersion } : {}),
     httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
   });
 }

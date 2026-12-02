@@ -133,11 +133,13 @@ function buildDefaultKnowledgeBase(): BusinessKnowledgeBase {
     positioning:
       '74 STUDIO is an independent creative visual studio producing music videos, animated visual worlds, music visualizers, Spotify Canvas loops, and short-form promotional edits for recording artists, producers, songwriters, and music brands.',
     pricingSummary:
-      'Custom-quoted per project based on visual direction, animation/production scope, deliverables, and release timeline. No fixed public rate card is published on 74-studio.com.',
+      'All services on https://74-studio.com/pricing are custom-quoted on request based on selected production stages, runtime or unit quantities, complexity level (Standard, Advanced, or Premium), add-ons, and final deliverables. Artists can exclude unneeded stages (e.g. existing storyboards or character designs); final currency, revisions, and quotation are confirmed personally via https://74-studio.com/contact.',
     contactSummary:
-      'Enquire directly via https://74-studio.com, inquire@74-studio.com, or john@74-studio.com (YouTube: @prodby74).',
+      'Explore project stages at https://74-studio.com/pricing or enquire via https://74-studio.com/contact, inquire@74-studio.com, or john@74-studio.com (YouTube: @prodby74).',
     knownUrls: [
       { label: '74 STUDIO Home', url: 'https://74-studio.com' },
+      { label: '74 STUDIO Pricing', url: 'https://74-studio.com/pricing' },
+      { label: '74 STUDIO Contact', url: 'https://74-studio.com/contact' },
       { label: '74 STUDIO YouTube (@prodby74)', url: 'https://www.youtube.com/@prodby74' },
     ],
     services: [
@@ -464,9 +466,29 @@ function loadStore(scopeKey = 'local-operator'): MarketingStoreFile {
       return initial;
     }
     const parsed = JSON.parse(fs.readFileSync(storePath, 'utf8')) as Partial<MarketingStoreFile>;
+    const defaultsKb = buildDefaultKnowledgeBase();
+    let loadedKb = parsed.knowledgeBase || defaultsKb;
+    if (
+      loadedKb.pricingSummary ===
+      'Custom-quoted per project based on visual direction, animation/production scope, deliverables, and release timeline. No fixed public rate card is published on 74-studio.com.'
+    ) {
+      const mergedUrls = [...(loadedKb.knownUrls || [])];
+      for (const u of defaultsKb.knownUrls) {
+        if (!mergedUrls.some((item) => item.url === u.url)) {
+          mergedUrls.push(u);
+        }
+      }
+      loadedKb = {
+        ...loadedKb,
+        pricingSummary: defaultsKb.pricingSummary,
+        contactSummary: defaultsKb.contactSummary,
+        knownUrls: mergedUrls,
+        updatedAt: new Date().toISOString(),
+      };
+    }
     return {
       version: 1,
-      knowledgeBase: parsed.knowledgeBase || buildDefaultKnowledgeBase(),
+      knowledgeBase: loadedKb,
       researchSources:
         Array.isArray(parsed.researchSources) && parsed.researchSources.length > 0
           ? parsed.researchSources

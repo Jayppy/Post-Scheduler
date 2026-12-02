@@ -6,7 +6,7 @@ import fs from 'fs';
 import { GoogleGenAI, Type } from '@google/genai';
 import { registerSocialIntegrations } from './server/socialIntegrations';
 import { registerInstagramWebhook, WebhookRawBodyRequest } from './server/instagramWebhook';
-import { registerVideoTranscoder } from './server/videoTranscoder';
+import { getFfmpegDiagnostics, registerVideoTranscoder } from './server/videoTranscoder';
 import { registerMarketingIntelligence } from './server/marketingIntelligence';
 import { registerAiProviderRoutes } from './server/aiProviders/routes';
 import { registerSalesIntelligence } from './server/salesIntelligence';
@@ -21,6 +21,14 @@ import {
 } from './server/aiProviders/quotaStore';
 import { ProviderExecutionError } from './server/aiProviders/types';
 import { aiGenerationLimiter } from './server/rateLimiters';
+import {
+  applyProductionStaticCacheHeaders,
+  createProxySafeHttpsAndSecurityMiddleware,
+  createSensitiveRoutesNoStoreMiddleware,
+  isSpaFallbackExcludedPath,
+  registerDigitalAssetLinksRoute,
+} from './server/pwaTwa';
+import { buildRichYouTubeTags } from './src/utils/youtubeTags';
 
 function resolveServerPort(): number {
   const portArgIdx = process.argv.indexOf('--port');
@@ -96,6 +104,8 @@ function handleAiError(res: Response, err: unknown) {
 async function createApp() {
   const app = express();
   app.set('trust proxy', 1);
+  app.use(createProxySafeHttpsAndSecurityMiddleware());
+  app.use(createSensitiveRoutesNoStoreMiddleware());
   const httpServer = http.createServer(app);
 
   let isShuttingDown = false;
@@ -178,20 +188,32 @@ async function createApp() {
   registerSalesIntelligence(app);
   registerVideoStudio(app);
   registerSupabaseSystemRoutes(app);
+  registerDigitalAssetLinksRoute(app);
 
   const behindReleaseAuth = requireServerOperator('ws-behind-the-release');
 
-  app.get('/api/health', (_req: Request, res: Response) => {
+  app.get('/api/health', async (_req: Request, res: Response) => {
     const ai = getAiClient();
     const snap = getProvidersDashboardSnapshot();
     const providersConfigured = snap.providers.reduce<Record<string, boolean>>((acc, p) => {
       acc[p.providerId] = p.configured;
       return acc;
     }, {});
+    const ffmpegDiag = await getFfmpegDiagnostics().catch(() => null);
     res.json({
       ok: true,
       geminiConfigured: Boolean(ai),
       providersConfigured,
+      mediaProcessing: ffmpegDiag
+        ? {
+            ready: ffmpegDiag.ready,
+            ffmpegAvailable: ffmpegDiag.ffmpegAvailable,
+            ffmpegSource: ffmpegDiag.ffmpegSource,
+            ffprobeAvailable: ffmpegDiag.ffprobeAvailable,
+            ffprobeSource: ffmpegDiag.ffprobeSource,
+            diagnostic: ffmpegDiag.diagnostic,
+          }
+        : { ready: false, ffmpegAvailable: false, ffprobeAvailable: false },
       timestamp: new Date().toISOString(),
     });
   });
@@ -485,7 +507,10 @@ ${transcript ? `- Transcript:\n${transcript}` : ''}
 UPLOADED ASSET MANIFEST:
 ${assetManifest}
 
-Return JSON { projectTitle, hookLine, fullScript, musicDirection, closingCta, editingNotes, suggestedCaption, scenes: [{ sceneNumber, recommendedAssetId, recommendedAssetName, durationSeconds, sceneDescription, textOverlay, lowerThird, subtitleLine, transitionStyle, motionPreset, visualEmphasis }] }.`,
+- Include an engaging "textOverlay" (3–8 punchy words) on virtually every visual scene and a concise "lowerThird" or "subtitleLine" so viewers and added footage always display clear storytelling text on screen.
+- Include "hashtags": 15 to 20 discoverable YouTube Shorts & Instagram Reels tags/hashtags (NO fewer than 14).
+
+Return JSON { projectTitle, hookLine, fullScript, musicDirection, closingCta, editingNotes, suggestedCaption, hashtags (array of 15-20 strings), scenes: [{ sceneNumber, recommendedAssetId, recommendedAssetName, durationSeconds, sceneDescription, textOverlay, lowerThird, subtitleLine, transitionStyle, motionPreset, visualEmphasis }] }.`,
         geminiJsonSchema: {
           type: Type.OBJECT,
           properties: {
@@ -496,6 +521,7 @@ Return JSON { projectTitle, hookLine, fullScript, musicDirection, closingCta, ed
             closingCta: { type: Type.STRING },
             editingNotes: { type: Type.STRING },
             suggestedCaption: { type: Type.STRING },
+            hashtags: { type: Type.ARRAY, items: { type: Type.STRING } },
             scenes: {
               type: Type.ARRAY,
               items: {
@@ -536,7 +562,20 @@ Return JSON { projectTitle, hookLine, fullScript, musicDirection, closingCta, ed
 
       const cleaned = (aiResp.text || '{}').replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
       const parsed = JSON.parse(cleaned);
-      return res.json(parsed);
+      const richHashtags = buildRichYouTubeTags({
+        title: parsed.projectTitle || topic,
+        topic,
+        caption: parsed.suggestedCaption,
+        existingTags: Array.isArray(parsed.hashtags) ? parsed.hashtags : undefined,
+        platform: 'youtube-shorts',
+        minCount: 15,
+        targetCount: 18,
+        asHashtags: true,
+      });
+      return res.json({
+        ...parsed,
+        hashtags: richHashtags,
+      });
     } catch (err) {
       return handleAiError(res, err);
     }
@@ -569,7 +608,7 @@ Brand Voice: ${brandVoice || 'Confident, editorial, music-industry savvy'}
 Request:
 ${prompt}
 
-Return JSON { headline, caption, hooks (string array), hashtags (string array), cta }.`,
+Return JSON { headline, caption, hooks (string array), hashtags (string array of 15-20 discoverable hashtags), cta }.`,
         geminiJsonSchema: {
           type: Type.OBJECT,
           properties: {
@@ -591,8 +630,19 @@ Return JSON { headline, caption, hooks (string array), hashtags (string array), 
 
       const cleaned = (aiResp.text || '{}').replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
       const parsed = JSON.parse(cleaned);
+      const richHashtags = buildRichYouTubeTags({
+        title: parsed.headline || prompt,
+        topic: prompt,
+        caption: parsed.caption,
+        existingTags: Array.isArray(parsed.hashtags) ? parsed.hashtags : undefined,
+        platform: platform?.toLowerCase().includes('youtube') ? 'youtube-shorts' : 'instagram-reel',
+        minCount: 15,
+        targetCount: 18,
+        asHashtags: true,
+      });
       return res.json({
         ...parsed,
+        hashtags: richHashtags,
         providerMeta: {
           providerId: aiResp.providerId,
           model: aiResp.model,
@@ -689,11 +739,18 @@ Return JSON { headline, caption, hooks (string array), hashtags (string array), 
   } else {
     const distPath = path.resolve(process.cwd(), 'dist');
     if (fs.existsSync(distPath)) {
-      app.use(express.static(distPath));
+      app.use(
+        express.static(distPath, {
+          setHeaders: (res, filePath) => {
+            applyProductionStaticCacheHeaders(res, filePath);
+          },
+        })
+      );
       app.get('*', (req: Request, res: Response, next) => {
-        if (req.path.startsWith('/api/')) {
+        if (isSpaFallbackExcludedPath(req.path)) {
           return next();
         }
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         return res.sendFile(path.join(distPath, 'index.html'));
       });
     }
@@ -703,18 +760,29 @@ Return JSON { headline, caption, hooks (string array), hashtags (string array), 
     console.log(`74 STUDIO SOCIAL HUB server listening on http://0.0.0.0:${PORT}`);
   });
 
-  const SHUTDOWN_TIMEOUT_MS = Number(process.env.SHUTDOWN_TIMEOUT_MS) || 15_000;
+  const MAX_CLOUD_RUN_SHUTDOWN_TIMEOUT_MS = 8_000;
+  const requestedShutdownMs = Number(process.env.SHUTDOWN_TIMEOUT_MS);
+  const SHUTDOWN_TIMEOUT_MS =
+    Number.isFinite(requestedShutdownMs) && requestedShutdownMs > 0
+      ? Math.min(MAX_CLOUD_RUN_SHUTDOWN_TIMEOUT_MS, Math.max(250, Math.floor(requestedShutdownMs)))
+      : MAX_CLOUD_RUN_SHUTDOWN_TIMEOUT_MS;
 
   async function handleShutdown(signal: string) {
     if (isShuttingDown) {
       return;
     }
     isShuttingDown = true;
-    console.log(`Received ${signal}. Initiating graceful shutdown (drain timeout: ${SHUTDOWN_TIMEOUT_MS}ms)...`);
+    const shutdownStartedAt = Date.now();
+    const cleanupReserveMs = Math.min(500, Math.floor(SHUTDOWN_TIMEOUT_MS * 0.2));
+    const drainDeadline = shutdownStartedAt + Math.max(0, SHUTDOWN_TIMEOUT_MS - cleanupReserveMs);
+    console.log(`Received ${signal}. Initiating graceful shutdown (max deadline: ${SHUTDOWN_TIMEOUT_MS}ms)...`);
 
-    // Safety timeout prevents indefinite hanging
+    // Hard deadline guarantees process exits within SHUTDOWN_TIMEOUT_MS (<= 8000ms for Cloud Run SIGTERM->SIGKILL margin)
     const forceTimer = setTimeout(() => {
-      console.warn(`Forcefully terminating after ${SHUTDOWN_TIMEOUT_MS}ms timeout (${activeRequests} active requests remaining).`);
+      console.warn(`Forcefully terminating at ${SHUTDOWN_TIMEOUT_MS}ms deadline (${activeRequests} active requests remaining).`);
+      if (typeof (httpServer as any).closeAllConnections === 'function') {
+        (httpServer as any).closeAllConnections();
+      }
       for (const socket of activeSockets) {
         socket.destroy();
       }
@@ -736,18 +804,26 @@ Return JSON { headline, caption, hooks (string array), hashtags (string array), 
       (httpServer as any).closeIdleConnections();
     }
 
-    // Await active requests to drain
-    const pollInterval = 100;
-    let elapsed = 0;
-    while (activeRequests > 0 && elapsed < SHUTDOWN_TIMEOUT_MS - 1000) {
-      await new Promise((resolve) => setTimeout(resolve, pollInterval));
-      elapsed += pollInterval;
+    // Await active requests to drain strictly within wall-clock drainDeadline
+    const pollInterval = 50;
+    while (activeRequests > 0) {
+      const remainingMs = drainDeadline - Date.now();
+      if (remainingMs <= 0) {
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, Math.min(pollInterval, remainingMs)));
     }
 
     if (activeRequests > 0) {
-      console.warn(`Drain period completed with ${activeRequests} requests still in flight.`);
+      console.warn(`Drain deadline reached after ${Date.now() - shutdownStartedAt}ms with ${activeRequests} requests still in flight; closing active sockets.`);
+      if (typeof (httpServer as any).closeAllConnections === 'function') {
+        (httpServer as any).closeAllConnections();
+      }
+      for (const socket of activeSockets) {
+        socket.destroy();
+      }
     } else {
-      console.log('All in-flight requests drained cleanly.');
+      console.log(`All in-flight requests drained cleanly in ${Date.now() - shutdownStartedAt}ms.`);
     }
 
     clearTimeout(forceTimer);

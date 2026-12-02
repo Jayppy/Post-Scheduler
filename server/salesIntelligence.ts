@@ -72,7 +72,7 @@ export function createDefaultSalesSettings(): SalesStudioSettings {
     promoEnabled: true,
     promoPercentage: 10,
     promoLabel: '10% off all orders',
-    promoScope: 'applies to everything including custom quotes (no coupon code needed)',
+    promoScope: 'applies to all project quotations including custom requests (no promo code needed, confirmed when you book — ends jan 10, 2027)',
     enforceLowercase: true,
     defaultLengthGuidance: '1 to 3 short casual sentences (around 15-55 words unless more breakdown is requested)',
     extraToneNotes: 'discord-style relaxed human reply, light punctuation, zero sales fluff or fake urgency',
@@ -91,11 +91,13 @@ export function createDefaultSalesKnowledgeBase(): SalesKnowledgeBase {
     brandVoice:
       'strictly lowercase, relaxed, friendly, music-scene natural (like texting or replying on discord). 1-3 short sentences, zero corporate jargon, zero bullet lists, zero fake hype.',
     positioning:
-      '74 studio makes visuals for recording artists, producers, songwriters, labels, and music brands: ai music videos, 2d animation, 3d music videos, lyric videos, strictly human-made cover art, short-form editing, complete single release promo bundles, and ugc/product ads.',
+      '74 studio produces visuals for recording artists, producers, songwriters, labels, and music brands: ai music videos, 2d animated music videos, 3d music videos, music visualizers, music video editing & footage enhancement, non-ai human-designed album cover art, short-form promotional content, complete single release promotion packages, lyric videos, and ugc/product ads.',
     pricingPolicy:
-      'always state exact verified tier pricing accurately. keep the + sign on starting prices ($99+, $199+, $349+, $249+, $449+) so artists know those start there depending on scope. cover art, release bundles, short-form editing, and ugc ads are custom quote. never invent timelines, turnaround guarantees, or unconfigured discounts.',
-    contactSummary: 'send project details through https://74-studio.com/contact',
+      'all services on https://74-studio.com/pricing are quoted on request based on project scope, selected production stages, runtime/unit quantities, complexity tier (standard, advanced, or premium), custom asset add-ons, and final deliverables. never state flat legacy dollar tiers. artists can untick stages they already have (like storyboards or character designs) and explore local currency estimates on https://74-studio.com/pricing, with final scope, currency, revisions, and quotation confirmed personally via https://74-studio.com/contact.',
+    contactSummary:
+      'explore stages & scope at https://74-studio.com/pricing or send project details for a personal quotation via https://74-studio.com/contact',
     knownUrls: [
+      { label: '74 studio pricing', url: 'https://74-studio.com/pricing' },
       { label: '74 studio contact', url: 'https://74-studio.com/contact' },
       { label: '74 studio home', url: 'https://74-studio.com' },
     ],
@@ -103,112 +105,185 @@ export function createDefaultSalesKnowledgeBase(): SalesKnowledgeBase {
       {
         id: 'svc-ai-music-videos',
         name: 'ai music videos',
-        summary: 'spark $29 (up to 10s), hook $49 (up to 20s), full frame $99+ (up to 45s)',
-        deliverables: ['spark: $29 (<=10s)', 'hook: $49 (<=20s)', 'full frame: $99+ starting price (<=45s)'],
+        summary: 'quoted on request — ai-assisted imagery shaped by real direction, story and editing.',
+        deliverables: [
+          '10 selectable production stages (creative discovery, direction/treatment, storyboarding, character & environment dev, ai visual production, motion/animation, editing, colour grading, qc & final delivery)',
+          'scoped by runtime (minutes), scene/character/environment count, visual & motion complexity (standard/advanced/premium), custom assets & additional formats',
+        ],
         idealFor: ['Independent recording artist', 'Songwriter', 'Music producer'],
-        differentiator: 'fast concept-driven ai visuals sized cleanly for hooks or longer cuts.',
+        differentiator: 'ai-assisted imagery shaped by real direction, story, and editing — skip stages you already have.',
         tiers: [
-          { id: 'ai-spark', tierName: 'spark', priceLabel: '$29', durationOrScope: 'up to 10s' },
-          { id: 'ai-hook', tierName: 'hook', priceLabel: '$49', durationOrScope: 'up to 20s' },
-          { id: 'ai-full-frame', tierName: 'full frame', priceLabel: '$99+', durationOrScope: 'up to 45s (starting price)' },
+          { id: 'ai-quote', tierName: 'quote basis', priceLabel: 'quoted on request', durationOrScope: '10 production stages · runtime (min) · scenes/characters/environments' },
+          { id: 'ai-complexity', tierName: 'complexity & add-ons', priceLabel: 'standard / advanced / premium', durationOrScope: 'visual & motion complexity · custom assets · extra formats' },
         ],
         verifiedFromWebsite: true,
       },
       {
         id: 'svc-2d-animation',
-        name: '2d animation',
-        summary: 'teaser $69 (up to 20s), visualizer $199+ (up to 60s), full video $349+ (up to 60s)',
-        deliverables: ['teaser: $69 (<=20s)', 'visualizer: $199+ starting price (<=60s)', 'full video: $349+ starting price (<=60s)'],
+        name: '2d animated music videos',
+        summary: 'quoted on request — custom illustration and hand-crafted 2d animation timed to your music.',
+        deliverables: [
+          '10 selectable production stages (discovery, direction/concept, script/story, character design, environment design, storyboarding/animatic, 2d animation, editing, colour/fx/sync, qc & delivery)',
+          'scoped by characters & environments designed, character complexity, animation style & complexity (standard/advanced/premium), runtime (minutes), extra scenes & revision rounds',
+        ],
         idealFor: ['Independent recording artist', 'Established recording artist', 'Record label'],
-        differentiator: 'custom illustrated 2d animated storytelling, teasers, and visualizers.',
+        differentiator: 'hand-crafted 2d illustration & animation timed to your music, with stage-by-stage scoping.',
         tiers: [
-          { id: '2d-teaser', tierName: 'teaser', priceLabel: '$69', durationOrScope: 'up to 20s' },
-          { id: '2d-visualizer', tierName: 'visualizer', priceLabel: '$199+', durationOrScope: 'up to 60s (starting price)' },
-          { id: '2d-full', tierName: 'full video', priceLabel: '$349+', durationOrScope: 'up to 60s (starting price)' },
+          { id: '2d-quote', tierName: 'quote basis', priceLabel: 'quoted on request', durationOrScope: '10 production stages · runtime (min) · characters & environments' },
+          { id: '2d-complexity', tierName: 'complexity & add-ons', priceLabel: 'standard / advanced / premium', durationOrScope: 'character & animation complexity · animation style · extra scenes & revisions' },
         ],
         verifiedFromWebsite: true,
       },
       {
         id: 'svc-3d-music-videos',
         name: '3d music videos',
-        summary: 'teaser $149 (up to 20s), visualizer $249+ (up to 60s), full video $449+ (up to 60s)',
-        deliverables: ['teaser: $149 (<=20s)', 'visualizer: $249+ starting price (<=60s)', 'full video: $449+ starting price (<=60s)'],
+        summary: 'quoted on request — cinematic 3d worlds, characters and camera work built around your track.',
+        deliverables: [
+          '12 selectable production stages (discovery, direction/concept, story/pre-vis, 3d character/asset modelling, environment modelling, texturing/materials, lighting/scene setup, character animation, camera cinematography, rendering/compositing, post-production, qc & delivery)',
+          'scoped by characters, modelling/environment/animation complexity, rendering requirements, final runtime (minutes), extra assets & scenes',
+        ],
         idealFor: ['Established recording artist', 'Independent recording artist', 'Record label'],
-        differentiator: '3d visual worlds, teasers, and custom animated scenes.',
+        differentiator: 'full 3d character, environment, lighting, and camera choreography scoped to project needs.',
         tiers: [
-          { id: '3d-teaser', tierName: 'teaser', priceLabel: '$149', durationOrScope: 'up to 20s' },
-          { id: '3d-visualizer', tierName: 'visualizer', priceLabel: '$249+', durationOrScope: 'up to 60s (starting price)' },
-          { id: '3d-full', tierName: 'full video', priceLabel: '$449+', durationOrScope: 'up to 60s (starting price)' },
+          { id: '3d-quote', tierName: 'quote basis', priceLabel: 'quoted on request', durationOrScope: '12 production stages · runtime (min) · characters, assets & scenes' },
+          { id: '3d-complexity', tierName: 'complexity & render', priceLabel: 'standard / advanced / premium', durationOrScope: 'modelling, environment & animation complexity · rendering specs' },
+        ],
+        verifiedFromWebsite: true,
+      },
+      {
+        id: 'svc-music-visualizers',
+        name: 'music visualizers',
+        summary: 'quoted on request — looping or full-length motion visuals that move with your audio.',
+        deliverables: [
+          '7 selectable production stages (creative direction, visual concept development, asset dev/sourcing, motion graphics & animation, audio synchronisation, editing & enhancement, qc & delivery)',
+          'scoped by runtime (minutes), visual & motion complexity, custom artwork/assets add-on, audio-reactive elements & extra versions',
+        ],
+        idealFor: ['Independent recording artist', 'Music producer', 'Beatmaker', 'Record label'],
+        differentiator: 'looping or full-track audio-synced motion visuals tailored beyond static cover uploads.',
+        tiers: [
+          { id: 'vis-quote', tierName: 'quote basis', priceLabel: 'quoted on request', durationOrScope: '7 production stages · runtime (min) · extra versions' },
+          { id: 'vis-complexity', tierName: 'complexity & add-ons', priceLabel: 'standard / advanced / premium', durationOrScope: 'visual & motion complexity · custom artwork · audio-reactive elements' },
+        ],
+        verifiedFromWebsite: true,
+      },
+      {
+        id: 'svc-video-editing',
+        name: 'music video editing and footage enhancement',
+        summary: 'quoted on request — for artists who already have footage and want a professional edit and visual treatment.',
+        deliverables: [
+          '10 selectable production stages (footage assessment, editing direction, footage org, assembly edit, fine editing, transitions & vfx, motion graphics, colour correction & grading, audio sync, qc & export)',
+          'scoped by supplied footage hours, final runtime (minutes), editing complexity, colour grading tier, extra camera angles, motion graphics/vfx & extra deliverables',
+        ],
+        idealFor: ['Independent recording artist', 'Established recording artist', 'Music manager'],
+        differentiator: 'built for artists with shot/raw footage needing editorial pacing, colour grading, and vfx.',
+        tiers: [
+          { id: 'edit-quote', tierName: 'quote basis', priceLabel: 'quoted on request', durationOrScope: '10 production stages · supplied hours · runtime (min) · angles' },
+          { id: 'edit-complexity', tierName: 'complexity & add-ons', priceLabel: 'standard / advanced / premium', durationOrScope: 'editing & colour grading complexity · motion graphics & vfx packages' },
+        ],
+        verifiedFromWebsite: true,
+      },
+      {
+        id: 'svc-cover-artwork',
+        name: 'album cover art (non-ai / human-designed)',
+        summary: 'quoted on request — original, human-designed artwork. no ai-generated imagery.',
+        deliverables: [
+          '8 selectable production stages (creative brief/discovery, art direction, concept dev, visual creation/composition, image editing, typography/layout, refinement, final artwork delivery)',
+          'scoped by design complexity (standard/advanced/premium), custom illustration or image manipulation add-ons, plus additional concepts, versions & deliverable formats',
+        ],
+        idealFor: ['Independent recording artist', 'Established recording artist', 'Music producer'],
+        differentiator: 'strictly 100% human-designed artwork with zero ai imagery.',
+        tiers: [
+          { id: 'cover-quote', tierName: 'quote basis', priceLabel: 'quoted on request', durationOrScope: '8 production stages · extra concepts, versions & formats' },
+          { id: 'cover-complexity', tierName: 'complexity & add-ons', priceLabel: 'standard / advanced / premium', durationOrScope: 'design complexity · custom illustration · image manipulation' },
+        ],
+        verifiedFromWebsite: true,
+      },
+      {
+        id: 'svc-short-form-editing',
+        name: 'short-form promotional content',
+        summary: 'quoted on request — vertical and short edits built for reels, tiktok and shorts.',
+        deliverables: [
+          '7 selectable production stages (content objective & direction, footage/asset prep, editing, motion graphics & fx, captions & typography, platform optimisation, qc & delivery)',
+          'scoped by number of videos, runtime per video (15s units), hours of raw footage, editing complexity, graphics/fx add-on & additional platform versions',
+        ],
+        idealFor: ['Independent recording artist', 'Music manager', 'Music producer'],
+        differentiator: 'vertical social edits paced for reels, tiktok, and shorts retention.',
+        tiers: [
+          { id: 'sf-quote', tierName: 'quote basis', priceLabel: 'quoted on request', durationOrScope: '7 production stages · video count · 15s runtime units · raw hours' },
+          { id: 'sf-complexity', tierName: 'complexity & add-ons', priceLabel: 'standard / advanced / premium', durationOrScope: 'editing complexity · graphics & effects · extra platform versions' },
+        ],
+        verifiedFromWebsite: true,
+      },
+      {
+        id: 'svc-complete-release-promo',
+        name: 'complete single release promotion',
+        summary: 'quoted on request — cover art, a music video and a short promo visualizer, commissioned together.',
+        deliverables: [
+          'bundled scope combining album cover art (non-ai human-designed), ai music video, music visualizer, and short-form promotional content',
+          'only recommend when an artist needs the full single release visual pack commissioned together',
+        ],
+        idealFor: ['Independent recording artist', 'Music manager', 'Record label'],
+        differentiator: 'unified release package combining artwork, video, visualizer, and short-form promo.',
+        tiers: [
+          { id: 'bundle-quote', tierName: 'quote basis', priceLabel: 'quoted on request', durationOrScope: 'album cover + ai music video + visualizer + short-form promo' },
         ],
         verifiedFromWebsite: true,
       },
       {
         id: 'svc-lyric-videos',
         name: 'lyric videos',
-        summary: '30 sec $50 (up to 30s), full $250',
-        deliverables: ['30 sec: $50 (<=30s)', 'full: $250'],
+        summary: 'quoted on request — typography-driven lyric videos and animated lyrics styled to match your artwork and release.',
+        deliverables: ['kinetic typography & synced lyric timing in horizontal (16:9) & vertical formats'],
         idealFor: ['Independent recording artist', 'Songwriter', 'Music manager'],
-        differentiator: 'clean kinetic & expressive typography matched to the track.',
-        tiers: [
-          { id: 'lyric-30', tierName: '30 sec', priceLabel: '$50', durationOrScope: 'up to 30s' },
-          { id: 'lyric-full', tierName: 'full', priceLabel: '$250', durationOrScope: 'full song' },
-        ],
-        verifiedFromWebsite: true,
-      },
-      {
-        id: 'svc-cover-artwork',
-        name: 'human-designed cover artwork',
-        summary: 'custom quote — strictly non-ai, 100% human-made custom cover art.',
-        deliverables: ['hand-crafted custom cover artwork (zero ai)'],
-        idealFor: ['Independent recording artist', 'Established recording artist', 'Music producer'],
-        differentiator: 'explicitly human-made artwork for artists who do not want ai covers.',
-        tiers: [{ id: 'cover-custom', tierName: 'custom quote', priceLabel: 'custom quote', durationOrScope: 'non-ai human-made' }],
-        verifiedFromWebsite: true,
-      },
-      {
-        id: 'svc-complete-release-promo',
-        name: 'complete single release promo content',
-        summary: 'custom quote — includes non-ai human cover art + music video + short visualizer. only recommend when an artist needs all three.',
-        deliverables: ['human-made cover art', 'music video', 'short visualizer'],
-        idealFor: ['Independent recording artist', 'Music manager', 'Record label'],
-        differentiator: 'unified release pack only pitched when all 3 elements fit what the artist asked for.',
-        tiers: [{ id: 'bundle-custom', tierName: 'custom quote', priceLabel: 'custom quote', durationOrScope: 'all 3 deliverables' }],
-        verifiedFromWebsite: true,
-      },
-      {
-        id: 'svc-short-form-editing',
-        name: 'short-form video editing',
-        summary: 'custom quote — turning raw footage into engaging reels, promos, and short vertical videos.',
-        deliverables: ['reels / tiktok / shorts promo cuts from raw footage'],
-        idealFor: ['Independent recording artist', 'Music manager', 'Music producer'],
-        differentiator: 'built for artists who already have raw clips and want tight edits.',
-        tiers: [{ id: 'edit-custom', tierName: 'custom quote', priceLabel: 'custom quote', durationOrScope: 'raw footage to reels/promos' }],
+        differentiator: 'expressive kinetic typography matched to release artwork and track pacing.',
+        tiers: [{ id: 'lyric-quote', tierName: 'quote basis', priceLabel: 'quoted on request', durationOrScope: '30s teaser or full-track kinetic typography' }],
         verifiedFromWebsite: true,
       },
       {
         id: 'svc-ugc-ads',
         name: 'ugc / product ads',
-        summary: 'custom quote — strictly for businesses & brands only.',
-        deliverables: ['product/brand ad creatives'],
+        summary: 'quoted on request — strictly for businesses & brands only.',
+        deliverables: ['direct-response ugc, product demos, app/saas walkthroughs & ad creatives'],
         idealFor: ['Music business'],
-        differentiator: 'for brands and companies, not standalone recording artists.',
-        tiers: [{ id: 'ugc-custom', tierName: 'custom quote', priceLabel: 'custom quote', durationOrScope: 'businesses & brands only' }],
+        differentiator: 'for brands and businesses, not standalone recording artists.',
+        tiers: [{ id: 'ugc-quote', tierName: 'quote basis', priceLabel: 'quoted on request', durationOrScope: 'businesses & brands only' }],
         verifiedFromWebsite: true,
       },
     ],
     customEntries: [
       {
+        id: 'kb-entry-pricing-model',
+        title: 'quote-on-request & stage-based pricing',
+        category: 'pricing',
+        content: '74-studio.com/pricing uses stage-by-stage scope quoting instead of fixed public rates. every service is quoted on request depending on selected stages, runtime/unit quantities, complexity level (standard, advanced, or premium), custom asset add-ons, and deliverables.',
+        updatedAt: nowIso,
+      },
+      {
+        id: 'kb-entry-stage-flexibility',
+        title: 'skipping stages / existing assets',
+        category: 'faq',
+        content: 'artists can untick stages they do not need on 74-studio.com/pricing. if they already have a storyboard, character designs, or raw footage, they can remove those stages and mention what materials they have so scope is reviewed before quoting.',
+        updatedAt: nowIso,
+      },
+      {
+        id: 'kb-entry-revisions-currency',
+        title: 'revisions & local currency estimates',
+        category: 'faq',
+        content: 'revision rounds are agreed per project and stated in the quotation. the pricing page lets visitors preview estimates in local currency, while final invoice currency, scope, and quotation are confirmed personally after submitting at 74-studio.com/contact.',
+        updatedAt: nowIso,
+      },
+      {
         id: 'kb-entry-promo-rule',
         title: 'active promo rule (10% off)',
         category: 'policy',
-        content: '10% off all orders is currently active (applies to everything including custom quotes). no code needed. mention naturally when relevant without faking urgency or expiration dates.',
+        content: '10% off all orders (christmas & new year special through january 10, 2027) applies to project quotations with no promo code needed and is confirmed when booking. mention naturally when relevant without fake urgency.',
         updatedAt: nowIso,
       },
       {
         id: 'kb-entry-contact-cta',
-        title: 'contact link cta',
+        title: 'pricing builder & contact cta',
         category: 'policy',
-        content: 'when an artist is ready to start, get a custom quote, or share their track/idea, point them to https://74-studio.com/contact',
+        content: 'point artists who want to explore stages or custom project scope to https://74-studio.com/pricing and ready inquiries/quote requests to https://74-studio.com/contact',
         updatedAt: nowIso,
       },
     ],
@@ -217,8 +292,109 @@ export function createDefaultSalesKnowledgeBase(): SalesKnowledgeBase {
     approvedMessagingNotes:
       'write strictly in lowercase. keep it 1-3 short casual sentences like discord. only mention services relevant to what the artist actually said.',
     noFabricationGuard:
-      'strict truth guard: never invent turnaround times, discounts beyond settings, case studies, or flat rates for custom-quoted services.',
+      'strict truth guard: never invent dollar prices, flat starting rates, turnaround times, payment terms, case studies, or unapproved discounts. all pricing on 74-studio.com/pricing is quoted on request.',
     updatedAt: nowIso,
+  };
+}
+
+const LEGACY_TIER_IDS = new Set([
+  'ai-spark',
+  'ai-hook',
+  'ai-full-frame',
+  '2d-teaser',
+  '2d-visualizer',
+  '2d-full',
+  '3d-teaser',
+  '3d-visualizer',
+  '3d-full',
+  'lyric-30',
+  'lyric-full',
+]);
+
+export function hasLegacyFlatTierPricing(rawKb: Partial<SalesKnowledgeBase> | undefined): boolean {
+  if (!rawKb) return false;
+  const policy = String(rawKb.pricingPolicy || '').toLowerCase();
+  if (
+    policy.includes('exact verified tier pricing') ||
+    policy.includes('$99+') ||
+    policy.includes('$199+') ||
+    policy.includes('$349+') ||
+    policy.includes('$249+') ||
+    policy.includes('$449+')
+  ) {
+    return true;
+  }
+  if (!Array.isArray(rawKb.services)) return false;
+  return rawKb.services.some((svc) =>
+    (svc.tiers || []).some(
+      (t) =>
+        LEGACY_TIER_IDS.has(t.id) ||
+        /\$(?:29|49|99\+|69|199\+|349\+|149|249\+|449\+|50|250)\b/.test(String(t.priceLabel || ''))
+    )
+  );
+}
+
+function mergeCustomEntriesForUpgrade(
+  existingEntries: SalesKbCustomEntry[] | undefined,
+  defaultEntries: SalesKbCustomEntry[]
+): SalesKbCustomEntry[] {
+  const replaceIds = new Set(['kb-entry-promo-rule', 'kb-entry-contact-cta']);
+  const userCustom = (existingEntries || []).filter(
+    (entry) => entry && entry.id && !replaceIds.has(entry.id) && !defaultEntries.some((d) => d.id === entry.id)
+  );
+  return [...defaultEntries, ...userCustom];
+}
+
+export function normalizeLoadedKb(rawKb: Partial<SalesKnowledgeBase> | undefined): {
+  knowledgeBase: SalesKnowledgeBase;
+  migratedLegacyPricing: boolean;
+} {
+  const defaults = createDefaultSalesKnowledgeBase();
+  if (!rawKb) {
+    return { knowledgeBase: defaults, migratedLegacyPricing: false };
+  }
+
+  const migratedLegacyPricing = hasLegacyFlatTierPricing(rawKb);
+  const existingKnownUrls = Array.isArray(rawKb.knownUrls) ? rawKb.knownUrls : [];
+  const mergedKnownUrls = [...existingKnownUrls];
+  for (const defUrl of defaults.knownUrls) {
+    if (!mergedKnownUrls.some((u) => u.url === defUrl.url)) {
+      mergedKnownUrls.unshift(defUrl);
+    }
+  }
+
+  if (migratedLegacyPricing) {
+    return {
+      knowledgeBase: {
+        ...defaults,
+        ...rawKb,
+        positioning: defaults.positioning,
+        pricingPolicy: defaults.pricingPolicy,
+        contactSummary: defaults.contactSummary,
+        contactPageUrl: rawKb.contactPageUrl || defaults.contactPageUrl,
+        knownUrls: mergedKnownUrls.slice(0, 25),
+        services: defaults.services,
+        customEntries: mergeCustomEntriesForUpgrade(rawKb.customEntries, defaults.customEntries || []),
+        noFabricationGuard: defaults.noFabricationGuard,
+        updatedAt: new Date().toISOString(),
+      },
+      migratedLegacyPricing: true,
+    };
+  }
+
+  return {
+    knowledgeBase: {
+      ...defaults,
+      ...rawKb,
+      services:
+        rawKb.services?.some((s) => s.tiers && s.tiers.length > 0)
+          ? rawKb.services
+          : defaults.services,
+      contactPageUrl: rawKb.contactPageUrl || defaults.contactPageUrl,
+      knownUrls: mergedKnownUrls.slice(0, 25),
+      customEntries: Array.isArray(rawKb.customEntries) ? rawKb.customEntries : defaults.customEntries,
+    },
+    migratedLegacyPricing: false,
   };
 }
 
@@ -257,21 +433,6 @@ function writeRoot(root: SalesPersistedRoot): void {
   fs.renameSync(tmpPath, STORE_PATH);
 }
 
-function normalizeLoadedKb(rawKb: Partial<SalesKnowledgeBase> | undefined): SalesKnowledgeBase {
-  const defaults = createDefaultSalesKnowledgeBase();
-  if (!rawKb) return defaults;
-  return {
-    ...defaults,
-    ...rawKb,
-    services:
-      rawKb.services?.some((s) => s.tiers && s.tiers.length > 0)
-        ? rawKb.services
-        : defaults.services,
-    contactPageUrl: rawKb.contactPageUrl || 'https://74-studio.com/contact',
-    customEntries: Array.isArray(rawKb.customEntries) ? rawKb.customEntries : defaults.customEntries,
-  };
-}
-
 function loadLocalTenantFallback(scopeKey: string): { root: SalesPersistedRoot; tenant: SalesTenantState } {
   const root = readRoot();
   if (!root.tenants[scopeKey]) {
@@ -279,14 +440,18 @@ function loadLocalTenantFallback(scopeKey: string): { root: SalesPersistedRoot; 
     writeRoot(root);
   } else {
     const t = root.tenants[scopeKey] as Partial<SalesTenantState>;
+    const normalized = normalizeLoadedKb(t.knowledgeBase);
     root.tenants[scopeKey] = {
-      knowledgeBase: normalizeLoadedKb(t.knowledgeBase),
+      knowledgeBase: normalized.knowledgeBase,
       settings: t.settings ? { ...createDefaultSalesSettings(), ...t.settings } : createDefaultSalesSettings(),
       conversations: Array.isArray(t.conversations) ? t.conversations : [],
       leads: Array.isArray(t.leads) ? t.leads : [],
       outputs: Array.isArray(t.outputs) ? t.outputs : [],
       activities: Array.isArray(t.activities) ? t.activities : [],
     };
+    if (normalized.migratedLegacyPricing) {
+      writeRoot(root);
+    }
   }
   return { root, tenant: root.tenants[scopeKey] };
 }
@@ -380,17 +545,36 @@ async function loadTenantForOwner(scopeKey: string): Promise<{ root: SalesPersis
 
   if (kbRows.length > 0) {
     const row = kbRows[0];
-    knowledgeBase = normalizeLoadedKb({
+    const normalized = normalizeLoadedKb({
       ...(row.config_json || {}),
       id: row.id || row.config_json?.id || 'kb-74-studio-sales',
       workspaceId: 'ws-74-studio-sales',
       updatedAt: row.updated_at || row.config_json?.updatedAt || new Date().toISOString(),
     });
+    knowledgeBase = normalized.knowledgeBase;
     settings = {
       ...createDefaultSalesSettings(),
       ...(row.settings_json || {}),
       enforceLowercase: true,
     };
+    if (normalized.migratedLegacyPricing) {
+      assertSyncOk(
+        await syncRowsToSupabase(
+          'sales_knowledge_bases',
+          [
+            {
+              id: knowledgeBase.id,
+              owner_uid: scopeKey,
+              workspace_id: 'ws-74-studio-sales',
+              config_json: knowledgeBase,
+              settings_json: settings,
+              updated_at: knowledgeBase.updatedAt,
+            },
+          ],
+          'owner_uid,id'
+        )
+      );
+    }
   } else {
     // Only seed default KB/settings if Supabase has no KB row yet; never overwrite Supabase with stale local JSON
     knowledgeBase = createDefaultSalesKnowledgeBase();
@@ -471,7 +655,7 @@ function createRecordId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
 }
 
-function buildKbCatalogPrompt(kb: SalesKnowledgeBase, settings: SalesStudioSettings): string {
+export function buildKbCatalogPrompt(kb: SalesKnowledgeBase, settings: SalesStudioSettings): string {
   const serviceLines = kb.services
     .map((s) => `- ${s.name}: ${s.summary}`)
     .join('\n');
@@ -480,19 +664,21 @@ function buildKbCatalogPrompt(kb: SalesKnowledgeBase, settings: SalesStudioSetti
     .join('\n');
 
   const promoBlock = settings.promoEnabled
-    ? `active promo: ${settings.promoPercentage}% off all orders (${settings.promoLabel}) — ${settings.promoScope}. do NOT mention any coupon code and do NOT invent any deadline or expiration timer.`
+    ? `active promo: ${settings.promoPercentage}% off all orders (${settings.promoLabel}) — ${settings.promoScope}. do NOT mention any coupon code and do NOT invent any fake urgency.`
     : 'no active promo right now. do NOT mention any discount.';
 
-  return `74 studio official pricing & catalog (exact truth):
+  return `74 studio official pricing & catalog (synced with https://74-studio.com/pricing):
 ${serviceLines}
 
 important rules:
-- always retain the "+" on starting prices ($99+, $199+, $349+, $249+, $449+) when citing those tiers so the artist knows it is a starting price.
-- human-designed cover artwork is strictly non-ai and custom quoted.
-- only pitch "complete single release promo content" if the artist specifically asks for or needs all 3 (non-ai cover art + music video + short visualizer).
+- pricing policy: ${kb.pricingPolicy}
+- every service on https://74-studio.com/pricing is custom-quoted on request based on production stages, runtime/quantities, complexity (standard, advanced, or premium), custom asset add-ons, and final deliverables. NEVER state fixed dollar prices or legacy starting prices ($29, $49, $99+, $69, $199+, $349+, $149, $249+, $449+, $50, $250).
+- let artists know they can untick stages they already have (e.g. storyboards, character designs, or raw footage) on https://74-studio.com/pricing and preview estimates in local currency before getting a personal confirmed quote.
+- human-designed cover artwork is strictly non-ai and quoted on request.
+- only pitch "complete single release promotion" if the artist specifically asks for or needs cover art + music video + promo visualizer commissioned together.
 - ugc / product ads are only for businesses & brands, never mention them to solo music artists unless they represent a brand.
 - ${promoBlock}
-- contact url when ready: ${kb.contactPageUrl || 'https://74-studio.com/contact'}
+- pricing builder: https://74-studio.com/pricing · contact url when ready: ${kb.contactPageUrl || 'https://74-studio.com/contact'}
 ${customLines ? `\ncustom knowledge notes:\n${customLines}` : ''}`;
 }
 
@@ -500,39 +686,55 @@ function buildArtistReplySystemPrompt(kb: SalesKnowledgeBase, settings: SalesStu
   return `you are replying directly to a recording artist or prospect on behalf of 74 studio in a relaxed discord / dm style.
 
 strict style & formatting rules (non-negotiable):
-1. write EVERYTHING in strict lowercase. zero capital letters anywhere (even at the start of sentences, service names, "i", etc.). keep urls exact lowercase (${kb.contactPageUrl || 'https://74-studio.com/contact'}).
-2. keep replies natural, conversational, concise: typically 1 to 3 short sentences (~15-55 words). only go slightly longer if they specifically asked for a breakdown of multiple packages/tiers.
+1. write EVERYTHING in strict lowercase. zero capital letters anywhere (even at the start of sentences, service names, "i", etc.). keep urls exact lowercase (https://74-studio.com/pricing and ${kb.contactPageUrl || 'https://74-studio.com/contact'}).
+2. keep replies natural, conversational, concise: typically 1 to 3 short sentences (~15-55 words). only go slightly longer if they specifically asked for a breakdown of stages/scope factors.
 3. use light punctuation, no bullet points, no markdown headers, no bold text, no exclamation marks, no hype or corporate marketing talk.
-4. internally diagnose the artist's awareness level (eugene schwartz 5 stages) to pick the right angle — meet them where they are (clarity if vague, right-fit option + honest starting price if comparing, easy next step via ${kb.contactPageUrl || 'https://74-studio.com/contact'} if ready) — but NEVER name awareness stages or frameworks in the reply.
-5. only cite exact prices from the verified kb below. never fabricate timelines, turnarounds, testimonials, or unapproved discounts.
+4. internally diagnose the artist's awareness level (eugene schwartz 5 stages) to pick the right angle — meet them where they are (clarity if vague, right-fit service + how quote-on-request scope works via stage/runtime/complexity if asking price, easy next step via https://74-studio.com/pricing or ${kb.contactPageUrl || 'https://74-studio.com/contact'} if ready) — but NEVER name awareness stages or frameworks in the reply.
+5. follow the pricing rules strictly: all services are custom-quoted on request, never fabricate flat dollar prices, turnaround guarantees, testimonials, or unapproved discounts.
 ${settings.extraToneNotes ? `6. operator tone note: ${settings.extraToneNotes}` : ''}
 
 ${buildKbCatalogPrompt(kb, settings)}`;
 }
 
-function buildFallbackDiscordReply(artistMessage: string, settings: SalesStudioSettings): string {
+export function buildFallbackDiscordReply(artistMessage: string, settings: SalesStudioSettings): string {
   const lower = artistMessage.toLowerCase();
   const promoTail = settings.promoEnabled
-    ? ` also running ${settings.promoPercentage}% off all orders right now if you want to lock something in.`
+    ? ` we also have ${settings.promoPercentage}% off all orders right now which gets applied directly to your quote when booking.`
     : '';
   let core =
-    'hey, appreciate you reaching out. we do ai music videos from $29, 2d/3d animation starting at $69/$149, lyric videos from $50, plus custom-quoted non-ai cover art and short-form edits depending on what fits your track best.';
+    'hey, appreciate you reaching out. all our projects are custom quoted on request based on which production stages you need, runtime, complexity (standard, advanced, or premium), and deliverables.';
 
   if (lower.includes('cover') || lower.includes('artwork')) {
     core =
-      'we do strictly human-made cover artwork (no ai) and scope it on a custom quote based on the concept you want.';
+      'we do strictly human-designed cover art (no ai) and quote it on request based on your concept, design complexity (standard, advanced, or premium), and any custom illustration or extra formats you need.';
+  } else if (lower.includes('bundle') || lower.includes('release promo') || lower.includes('single release') || lower.includes('package')) {
+    core =
+      'for a complete single release promotion we bundle non-ai cover art, a music video, a visualizer, and short-form edits together on a custom quote tailored to your release scope.';
+  } else if (lower.includes('visualizer')) {
+    core =
+      'our music visualizers are quoted on request based on the stages you need, track runtime, visual and motion complexity, and any custom artwork or audio-reactive elements.';
+  } else if (lower.includes('edit') || lower.includes('short') || lower.includes('reel') || lower.includes('tiktok') || lower.includes('footage')) {
+    core =
+      'editing and short-form promo cuts are quoted on request depending on supplied footage hours, runtime, editing or colour complexity, and extra graphics or platform versions.';
   } else if (lower.includes('lyric')) {
-    core = 'for lyric videos we do a 30 sec cut for $50 or a full-track lyric video for $250.';
+    core =
+      'lyric videos are custom quoted on request based on track length, typography styling, and formats you want to deliver.';
   } else if (lower.includes('3d')) {
-    core = '3d music videos run $149 for a 20s teaser, $249+ for a 60s visualizer, or $449+ for a full video.';
+    core =
+      '3d music videos are custom quoted on request across 12 production stages depending on runtime, characters, environments, modelling complexity, and rendering scope — and you can untick stages you already have.';
   } else if (lower.includes('2d') || lower.includes('animat')) {
-    core = '2d animation starts at $69 for a 20s teaser, $199+ for a visualizer up to 60s, and $349+ for a full video.';
+    core =
+      '2d animated music videos are custom quoted on request depending on runtime, characters and environments designed, animation style and complexity, and which production stages you need.';
   } else if (lower.includes('ai')) {
-    core = 'ai music videos are $29 for spark (up to 10s), $49 for hook (up to 20s), or $99+ starting for full frame (up to 45s).';
+    core =
+      'ai music videos are custom quoted on request based on runtime, scene and character count, visual and motion complexity, and only the production stages you want us to handle.';
+  } else if (lower.includes('price') || lower.includes('cost') || lower.includes('rate') || lower.includes('much') || lower.includes('quote')) {
+    core =
+      'our pricing works stage by stage and every project is quoted on request based on scope, runtime, complexity (standard, advanced, or premium), and deliverables — you can untick any stages you already have.';
   }
 
   return enforceStrictLowercaseReply(
-    `${core}${promoTail} if you want to share your track or idea, hit us at https://74-studio.com/contact.`
+    `${core}${promoTail} you can explore the stages on https://74-studio.com/pricing or send your track and idea at https://74-studio.com/contact for a confirmed quote.`
   );
 }
 

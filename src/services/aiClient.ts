@@ -40,6 +40,7 @@ export interface ReelsPlanAiResponse {
   closingCta: string;
   editingNotes?: string;
   suggestedCaption?: string;
+  hashtags?: string[];
   scenes: ReelsPlanScenePayload[];
 }
 

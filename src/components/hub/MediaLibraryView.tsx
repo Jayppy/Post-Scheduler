@@ -5,6 +5,7 @@ import { triggerBlobDownload } from '../../services/carouselRenderer';
 import { getMediaBlob, putMediaBlob } from '../../services/idb';
 import { createId } from '../../services/storage';
 import { MediaAsset } from '../../types/studio';
+import { buildRichYouTubeTags } from '../../utils/youtubeTags';
 
 export const MediaLibraryView: React.FC = () => {
   const {
@@ -202,7 +203,16 @@ export const MediaLibraryView: React.FC = () => {
                                 ? 'instagram-reel'
                                 : 'instagram-carousel',
                             caption: '',
-                            hashtags: ['#BehindTheRelease'],
+                            hashtags: buildRichYouTubeTags({
+                              title: asset.projectName || asset.name,
+                              platform:
+                                asset.mediaType === 'reel-export' || asset.mediaType === 'video'
+                                  ? 'youtube-shorts'
+                                  : 'instagram-carousel',
+                              minCount: 15,
+                              targetCount: 16,
+                              asHashtags: true,
+                            }),
                             mediaAssetIds: [asset.id],
                           })
                         }

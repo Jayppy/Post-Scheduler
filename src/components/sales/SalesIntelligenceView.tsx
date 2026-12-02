@@ -686,7 +686,8 @@ export const SalesIntelligenceView: React.FC = () => {
                   </h3>
                   <p className="text-xs text-zinc-400 leading-relaxed">
                     Paste any Discord DM, inquiry, or objection from a recording artist, producer, or label below. Replies stay in strict lowercase, match the artist’s awareness stage silently, apply the active{' '}
-                    {settings?.promoEnabled ? `${settings.promoPercentage}% promo` : 'current pricing'}, and route ready buyers to{' '}
+                    {settings?.promoEnabled ? `${settings.promoPercentage}% promo` : 'current pricing'}, and route buyers to{' '}
+                    <span className="text-sky-400">https://74-studio.com/pricing</span> or{' '}
                     <span className="text-sky-400">https://74-studio.com/contact</span>.
                   </p>
                   <div className="pt-2 flex flex-wrap justify-center gap-2">
@@ -980,7 +981,16 @@ export const SalesIntelligenceView: React.FC = () => {
                 74 STUDIO Service Catalog &amp; Grounding Rules
               </h2>
               <p className="text-xs text-zinc-400 mt-0.5">
-                Authoritative pricing and deliverable tiers referenced by every artist reply. All rates are starting prices unless fixed.
+                Authoritative service catalog and quote-on-request pricing rules aligned with{' '}
+                <a
+                  href="https://74-studio.com/pricing"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-sky-400 hover:text-sky-300 underline"
+                >
+                  74-studio.com/pricing
+                </a>
+                , referenced by every artist reply.
               </p>
             </div>
             <button
@@ -1001,7 +1011,7 @@ export const SalesIntelligenceView: React.FC = () => {
               type="text"
               value={kbSearch}
               onChange={(e) => setKbSearch(e.target.value)}
-              placeholder="Search services, pricing tiers, or deliverables…"
+              placeholder="Search services, stage scope rules, or deliverables…"
               className="w-full pl-9 pr-3 py-2 rounded-lg bg-[#0d141e] border border-sky-900/40 text-xs text-zinc-100 focus:outline-none focus:border-sky-500"
             />
           </div>

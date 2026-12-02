@@ -1,4 +1,5 @@
 import React from 'react';
+import { useVideoConfig } from 'remotion';
 import type { StickmanAction, StickmanConfig } from '../../types/videoStudio';
 
 interface StickmanSvgProps {
@@ -29,7 +30,10 @@ export const ALL_STICKMAN_ACTIONS: Array<{ id: StickmanAction; label: string }> 
 ];
 
 export const StickmanSvg: React.FC<StickmanSvgProps> = ({ config, frame, fps }) => {
+  const { width, height } = useVideoConfig();
   if (!config.enabled) return null;
+
+  const responsiveScale = (Math.min(width, height) / 1080) * config.scale;
 
   const t = frame / Math.max(1, fps);
   const pulse = Math.sin(t * 4.5);
@@ -306,8 +310,9 @@ export const StickmanSvg: React.FC<StickmanSvgProps> = ({ config, frame, fps }) 
         position: 'absolute',
         left: `${config.positionX}%`,
         top: `${config.positionY}%`,
-        transform: `translate(-50%, -50%) scale(${config.scale * flipScale}, ${config.scale})`,
+        transform: `translate(-50%, -50%) scale(${responsiveScale * flipScale}, ${responsiveScale})`,
         pointerEvents: 'none',
+        zIndex: 3,
       }}
     >
       <svg width={340} height={420} viewBox="-170 -200 340 420" overflow="visible">

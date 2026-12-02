@@ -19,6 +19,7 @@ import {
   Plus,
   Scissors,
   Send,
+  Share2,
   Sparkles,
   Trash2,
   Upload,
@@ -37,6 +38,12 @@ import {
   RenderReelOutput,
   validateReelForPlatform,
 } from '../../services/videoEngine';
+import { buildRichYouTubeTags } from '../../utils/youtubeTags';
+import {
+  buildCaptionWithHashtags,
+  canUseNativeShare,
+  shareToAndroidApps,
+} from '../../utils/mobileShare';
 import {
   CreativeProject,
   EditingPreset,
@@ -170,6 +177,7 @@ export const ReelsStudioView: React.FC = () => {
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const mediaElementsRef = useRef<Map<string, HTMLVideoElement | HTMLImageElement>>(new Map());
   const previewUrlsRef = useRef<string[]>([]);
+  const [assetsReadyTick, setAssetsReadyTick] = useState(0);
 
   // Export states
   const [exportRes, setExportRes] = useState<'1080x1920' | '720x1280'>('1080x1920');
@@ -181,6 +189,7 @@ export const ReelsStudioView: React.FC = () => {
   const [exportedPreviewUrl, setExportedPreviewUrl] = useState<string>('');
   const [lastExportRecord, setLastExportRecord] = useState<ExportRecord | null>(null);
   const [showCalModal, setShowCalModal] = useState(false);
+  const [sharingReel, setSharingReel] = useState(false);
   const [calDate, setCalDate] = useState('2026-11-27');
   const [calTime, setCalTime] = useState('18:00');
   const abortRef = useRef<AbortController | null>(null);
@@ -210,9 +219,14 @@ export const ReelsStudioView: React.FC = () => {
         if (asset.kind === 'image') {
           const img = new Image();
           img.src = url;
-          await new Promise((r) => {
-            img.onload = r;
-            img.onerror = r;
+          await new Promise<void>((r) => {
+            img.onload = async () => {
+              if (typeof img.decode === 'function') {
+                await img.decode().catch(() => {});
+              }
+              r();
+            };
+            img.onerror = () => r();
           });
           map.set(asset.id, img);
         } else {
@@ -220,16 +234,24 @@ export const ReelsStudioView: React.FC = () => {
           vid.src = url;
           vid.muted = true;
           vid.playsInline = true;
-          vid.preload = 'metadata';
-          await new Promise((r) => {
-            vid.onloadedmetadata = r;
-            vid.onerror = r;
+          vid.preload = 'auto';
+          await new Promise<void>((r) => {
+            vid.onloadeddata = () => r();
+            vid.oncanplay = () => r();
+            vid.onerror = () => r();
+            setTimeout(r, 1500);
           });
+          try {
+            vid.currentTime = 0.02;
+          } catch {
+            // Ignore seek failure
+          }
           map.set(asset.id, vid);
         }
       }
       if (active) {
         mediaElementsRef.current = map;
+        setAssetsReadyTick((t) => t + 1);
       }
     };
     loadAssets();
@@ -238,10 +260,50 @@ export const ReelsStudioView: React.FC = () => {
       previewUrlsRef.current.forEach((u) => URL.revokeObjectURL(u));
       previewUrlsRef.current = [];
     };
-  }, [reel.assets.length]);
+  }, [reel.assets.map((a) => `${a.id}:${a.blobKey}`).join(',')]);
 
-  // Draw preview frame whenever playhead or reel state changes
+  // Draw preview frame whenever playhead, assets, or reel state changes (and sync paused video clip seek)
   useEffect(() => {
+    // Locate active clip at playhead to sync paused video scrub position
+    let cursor = 0;
+    let activeVideoAssetId: string | null = null;
+    let activeVideoTargetTime = 0;
+    for (const clip of reel.timelineClips) {
+      const clipDur = Math.max(0.5, clip.duration);
+      if (playhead >= cursor && playhead < cursor + clipDur) {
+        const asset = reel.assets.find((a) => a.id === clip.assetId);
+        if (asset?.kind === 'video') {
+          activeVideoAssetId = asset.id;
+          activeVideoTargetTime = (clip.trimStart || 0) + (playhead - cursor);
+        }
+        break;
+      }
+      cursor += clipDur;
+    }
+
+    if (!isPlaying) {
+      mediaElementsRef.current.forEach((el, id) => {
+        if (typeof HTMLVideoElement !== 'undefined' && el instanceof HTMLVideoElement) {
+          if (!el.paused) el.pause();
+          if (id === activeVideoAssetId && Number.isFinite(el.duration) && el.duration > 0) {
+            const clamped = Math.min(Math.max(0.02, activeVideoTargetTime), Math.max(0.02, el.duration - 0.05));
+            if (Math.abs(el.currentTime - clamped) > 0.08) {
+              const onSeeked = () => {
+                el.removeEventListener('seeked', onSeeked);
+                setAssetsReadyTick((t) => t + 1);
+              };
+              el.addEventListener('seeked', onSeeked, { once: true });
+              try {
+                el.currentTime = clamped;
+              } catch {
+                el.removeEventListener('seeked', onSeeked);
+              }
+            }
+          }
+        }
+      });
+    }
+
     const canvas = previewCanvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
@@ -256,14 +318,50 @@ export const ReelsStudioView: React.FC = () => {
       activeWorkspace,
       mediaElementsRef.current
     );
-  }, [playhead, reel, activeWorkspace, totalDuration]);
+  }, [playhead, reel, activeWorkspace, totalDuration, assetsReadyTick, isPlaying]);
 
-  // Real-time preview playback loop
+  // Real-time preview playback loop (with video element sync)
   useEffect(() => {
     if (!isPlaying) return;
     const dur = Math.max(1, totalDuration);
     const startWall = performance.now() - playhead * 1000;
     let rafId = 0;
+
+    const syncPlayingVideo = (t: number) => {
+      let cursor = 0;
+      let activeId: string | null = null;
+      let targetTime = 0;
+      for (const clip of reel.timelineClips) {
+        const clipDur = Math.max(0.5, clip.duration);
+        if (t >= cursor && t < cursor + clipDur) {
+          const asset = reel.assets.find((a) => a.id === clip.assetId);
+          if (asset?.kind === 'video') {
+            activeId = asset.id;
+            targetTime = (clip.trimStart || 0) + (t - cursor);
+          }
+          break;
+        }
+        cursor += clipDur;
+      }
+      mediaElementsRef.current.forEach((el, id) => {
+        if (typeof HTMLVideoElement !== 'undefined' && el instanceof HTMLVideoElement) {
+          if (id === activeId) {
+            if (Number.isFinite(el.duration) && el.duration > 0 && Math.abs(el.currentTime - targetTime) > 0.35) {
+              try {
+                el.currentTime = Math.min(Math.max(0.01, targetTime), Math.max(0.01, el.duration - 0.05));
+              } catch {
+                // ignore seek failure
+              }
+            }
+            if (el.paused) {
+              el.play().catch(() => {});
+            }
+          } else if (!el.paused) {
+            el.pause();
+          }
+        }
+      });
+    };
 
     const loop = () => {
       const elapsed = (performance.now() - startWall) / 1000;
@@ -272,12 +370,20 @@ export const ReelsStudioView: React.FC = () => {
         setIsPlaying(false);
         return;
       }
+      syncPlayingVideo(elapsed);
       setPlayhead(elapsed);
       rafId = requestAnimationFrame(loop);
     };
     rafId = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(rafId);
-  }, [isPlaying, totalDuration]);
+    return () => {
+      cancelAnimationFrame(rafId);
+      mediaElementsRef.current.forEach((el) => {
+        if (typeof HTMLVideoElement !== 'undefined' && el instanceof HTMLVideoElement && !el.paused) {
+          el.pause();
+        }
+      });
+    };
+  }, [isPlaying, totalDuration, reel.timelineClips, reel.assets]);
 
   // Cleanup exported preview object URL
   useEffect(() => {
@@ -424,6 +530,16 @@ export const ReelsStudioView: React.FC = () => {
           closingCta: plan.closingCta,
           editingNotes: plan.editingNotes || plan.musicDirection || '',
           suggestedCaption: plan.suggestedCaption,
+          suggestedHashtags: buildRichYouTubeTags({
+            title: plan.projectTitle || project.title,
+            topic: reel.topic,
+            caption: plan.suggestedCaption,
+            existingTags: plan.hashtags,
+            platform: reel.destinationProfile === 'youtube-shorts' ? 'youtube-shorts' : 'instagram-reel',
+            minCount: 15,
+            targetCount: 18,
+            asHashtags: true,
+          }),
           storyboard: scenes,
           storyboardApproved: false,
         },
@@ -451,7 +567,12 @@ export const ReelsStudioView: React.FC = () => {
             recommendedAssetName: a.name,
             durationSeconds: Math.min(6, Math.max(2.5, a.duration || activePreset.pacingSeconds)),
             sceneDescription: a.description || `Feature ${a.name} cleanly in vertical frame.`,
-            textOverlay: idx === 0 ? reel.topic || project.title : '',
+            textOverlay:
+              idx === 0
+                ? reel.topic || project.title
+                : idx === visualAssets.length - 1
+                  ? reel.closingCta || activeWorkspace.defaultOutroText
+                  : a.description || a.name.replace(/\.[^.]+$/, ''),
             lowerThird: idx === 1 ? activeWorkspace.name : '',
             subtitleLine: '',
             transitionStyle: activePreset.transitionStyle,
@@ -763,13 +884,63 @@ export const ReelsStudioView: React.FC = () => {
       title: project.title,
       platform,
       caption: reel.suggestedCaption || `${project.title} — ${reel.hookLine || activeWorkspace.name}`,
-      hashtags:
-        platform === 'youtube-shorts'
-          ? ['#Shorts', '#MusicIndustry', '#BehindTheRelease']
-          : ['#Reels', '#BehindTheRelease', '#MusicMarketing'],
+      hashtags: buildRichYouTubeTags({
+        title: project.title,
+        topic: reel.topic,
+        caption: reel.suggestedCaption || reel.hookLine,
+        existingTags: reel.suggestedHashtags,
+        platform,
+        minCount: 15,
+        targetCount: 18,
+        asHashtags: true,
+      }),
       mediaAssetIds: savedAssets.map((a) => a.id),
       sourceProjectId: project.id,
     });
+  };
+
+  const handleShareReelOnPhone = async () => {
+    if (!exportedOutput) return;
+    setSharingReel(true);
+    try {
+      const slug = project.title.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'reel-export';
+      const mimeType =
+        exportedOutput.extension === 'mp4' ? 'video/mp4' : 'video/webm';
+      const file = new File([exportedOutput.blob], `${slug}.${exportedOutput.extension}`, {
+        type: mimeType,
+      });
+      const captionText =
+        reel.suggestedCaption || `${project.title} — ${reel.hookLine || activeWorkspace.name}`;
+      const richTags = buildRichYouTubeTags({
+        title: project.title,
+        topic: reel.topic,
+        caption: captionText,
+        existingTags: reel.suggestedHashtags,
+        platform:
+          reel.destinationProfile === 'youtube-shorts' ? 'youtube-shorts' : 'instagram-reel',
+        minCount: 15,
+        targetCount: 18,
+        asHashtags: true,
+      });
+      const res = await shareToAndroidApps({
+        title: project.title,
+        text: buildCaptionWithHashtags(captionText, richTags),
+        files: [file],
+      });
+      if (res.method === 'files') {
+        notify(
+          'success',
+          'Opened Android Share sheet',
+          res.copiedText ? 'Caption & hashtags copied to clipboard too.' : undefined
+        );
+      } else if (res.method === 'clipboard') {
+        notify('success', 'Copied caption & hashtags', 'You can paste directly when posting.');
+      }
+    } catch (err) {
+      notify('error', 'Share failed', err instanceof Error ? err.message : '');
+    } finally {
+      setSharingReel(false);
+    }
   };
 
   const handleScheduleReelToCalendar = async () => {
@@ -780,12 +951,22 @@ export const ReelsStudioView: React.FC = () => {
       activeWorkspace.id,
       false
     );
+    const targetPlatform =
+      reel.destinationProfile === 'youtube-shorts' ? 'youtube-shorts' : 'instagram-reel';
     schedulePostToCalendar({
       title: project.title,
-      platform:
-        reel.destinationProfile === 'youtube-shorts' ? 'youtube-shorts' : 'instagram-reel',
+      platform: targetPlatform,
       caption: reel.suggestedCaption || project.title,
-      hashtags: ['#BehindTheRelease'],
+      hashtags: buildRichYouTubeTags({
+        title: project.title,
+        topic: reel.topic,
+        caption: reel.suggestedCaption || reel.hookLine,
+        existingTags: reel.suggestedHashtags,
+        platform: targetPlatform,
+        minCount: 15,
+        targetCount: 18,
+        asHashtags: true,
+      }),
       mediaAssetIds: savedAssets.map((a) => a.id),
       scheduledDate: calDate,
       scheduledTime: calTime,
@@ -2288,6 +2469,22 @@ export const ReelsStudioView: React.FC = () => {
                   <CalendarPlus className="w-3.5 h-3.5" />
                   <span>Add to Content Calendar</span>
                 </button>
+
+                {canUseNativeShare() && (
+                  <button
+                    type="button"
+                    disabled={sharingReel}
+                    onClick={handleShareReelOnPhone}
+                    className="w-full py-2 px-3 rounded-md border border-emerald-500/40 bg-emerald-950/25 hover:bg-emerald-950/40 text-xs font-medium text-emerald-200 flex items-center justify-center gap-1.5 disabled:opacity-50"
+                  >
+                    {sharingReel ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Share2 className="w-3.5 h-3.5" />
+                    )}
+                    <span>{sharingReel ? 'Preparing...' : 'Share on Phone'}</span>
+                  </button>
+                )}
               </div>
             ) : (
               <div className="py-16 text-center space-y-2 border border-dashed border-zinc-800 rounded-lg">

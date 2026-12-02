@@ -11,9 +11,11 @@ import {
   RefreshCw,
   Send,
   ShieldCheck,
+  Sparkles,
   X,
   Youtube,
 } from 'lucide-react';
+import { buildRichYouTubeTags, fitYouTubeApiTags, parseTagInput } from '../../utils/youtubeTags';
 import {
   DestinationPublishState,
   MediaAsset,
@@ -169,7 +171,16 @@ export const SendConfirmationModal: React.FC<SendConfirmationModalProps> = ({
     setIgCaption(igDest?.instagramCaption ?? item.caption ?? '');
     setYtTitle(ytDest?.youtubeTitle ?? item.title ?? '');
     setYtDescription(ytDest?.youtubeDescription ?? item.caption ?? '');
-    setYtTagsText((ytDest?.youtubeTags ?? item.hashtags ?? []).join(' '));
+    const expandedYtTags = buildRichYouTubeTags({
+      title: ytDest?.youtubeTitle ?? item.title,
+      caption: ytDest?.youtubeDescription ?? item.caption,
+      existingTags: ytDest?.youtubeTags ?? item.hashtags ?? [],
+      platform: 'youtube-shorts',
+      minCount: 15,
+      targetCount: 16,
+      asHashtags: false,
+    });
+    setYtTagsText(expandedYtTags.join(', '));
     setYtPrivacy(ytDest?.youtubePrivacyStatus || item.youtubePrivacyStatus || 'public');
     setSendError(null);
     setSendResults(null);
@@ -289,11 +300,26 @@ export const SendConfirmationModal: React.FC<SendConfirmationModalProps> = ({
     setSendError(null);
   };
 
-  const parsedYtTags = () =>
-    ytTagsText
-      .split(/[\s,]+/)
-      .map((t) => (t.startsWith('#') ? t : `#${t}`))
-      .filter((t) => t.length > 1);
+  const parsedYtTags = () => parseTagInput(ytTagsText);
+
+  const fittedYtTags = fitYouTubeApiTags(parsedYtTags());
+  const ytTagsCharCount = fittedYtTags.reduce(
+    (acc, tag, i) => acc + (i > 0 ? 1 : 0) + (tag.includes(' ') ? tag.length + 2 : tag.length),
+    0
+  );
+
+  const handleExpandYtTags = () => {
+    const rich = buildRichYouTubeTags({
+      title: ytTitle || item.title,
+      caption: ytDescription || item.caption,
+      existingTags: parsedYtTags(),
+      platform: 'youtube-shorts',
+      minCount: 15,
+      targetCount: 18,
+      asHashtags: false,
+    });
+    setYtTagsText(rich.join(', '));
+  };
 
   const handleReconcile = async (platform: 'instagram' | 'youtube') => {
     const targetJobId = activeJobId || item.id;
@@ -514,11 +540,11 @@ export const SendConfirmationModal: React.FC<SendConfirmationModalProps> = ({
     sendResults !== null && Object.values(sendResults).every((r) => r.ok) && !sendError;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-      <div className="w-full max-w-3xl rounded-xl bg-[#111114] border border-zinc-700 shadow-2xl overflow-hidden my-6">
+    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-2 sm:p-4 overflow-y-auto">
+      <div className="w-full max-w-3xl rounded-t-xl sm:rounded-xl bg-[#111114] border border-zinc-700 shadow-2xl overflow-hidden my-0 sm:my-6 max-h-[92dvh] flex flex-col">
         {/* Header */}
-        <div className="px-6 py-4 border-b border-zinc-800 flex items-center justify-between gap-4">
-          <div>
+        <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-zinc-800 flex items-center justify-between gap-4 shrink-0">
+          <div className="min-w-0">
             <div className="text-[11px] font-mono uppercase tracking-wider text-zinc-400">
               {workspace.name} · Manual Send Confirmation
             </div>
@@ -528,14 +554,14 @@ export const SendConfirmationModal: React.FC<SendConfirmationModalProps> = ({
             type="button"
             disabled={submitting}
             onClick={onClose}
-            className="p-1.5 rounded-md border border-zinc-800 text-zinc-400 hover:text-zinc-100 disabled:opacity-40"
+            className="p-1.5 rounded-md border border-zinc-800 text-zinc-400 hover:text-zinc-100 disabled:opacity-40 shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* Body */}
-        <div className="p-6 space-y-5 max-h-[75vh] overflow-y-auto">
+        <div className="p-4 sm:p-6 space-y-5 flex-1 overflow-y-auto">
           {item.scheduledIso && (
             <div className="px-3.5 py-2 rounded-lg bg-[#09090b] border border-zinc-800 text-xs text-zinc-300 flex flex-wrap items-center justify-between gap-2">
               <span>
@@ -795,7 +821,7 @@ export const SendConfirmationModal: React.FC<SendConfirmationModalProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-3">
                 <div>
                   <label className="block text-[11px] text-zinc-400 mb-1">Video Title (max 100)</label>
                   <input
@@ -808,9 +834,31 @@ export const SendConfirmationModal: React.FC<SendConfirmationModalProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] text-zinc-400 mb-1">Tags</label>
-                  <input
-                    type="text"
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                    <label className="block text-[11px] text-zinc-400">
+                      YouTube Tags (comma-separated)
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`text-[10px] font-mono tabular-nums ${
+                          fittedYtTags.length <= 12 ? 'text-amber-300' : 'text-emerald-300'
+                        }`}
+                      >
+                        {fittedYtTags.length} tags · {ytTagsCharCount}/500 chars
+                      </span>
+                      <button
+                        type="button"
+                        disabled={submitting}
+                        onClick={handleExpandYtTags}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-zinc-700 bg-[#111114] hover:border-amber-500/60 text-[10px] text-amber-300 font-medium"
+                      >
+                        <Sparkles className="w-2.5 h-2.5" />
+                        <span>Fill 15+ Tags</span>
+                      </button>
+                    </div>
+                  </div>
+                  <textarea
+                    rows={2}
                     disabled={submitting}
                     value={ytTagsText}
                     onChange={(e) => setYtTagsText(e.target.value)}
@@ -895,7 +943,7 @@ export const SendConfirmationModal: React.FC<SendConfirmationModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="px-6 py-4 border-t border-zinc-800 flex flex-wrap items-center justify-between gap-3 bg-[#0c0c0f]">
+        <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-t border-zinc-800 flex flex-wrap items-center justify-between gap-3 bg-[#0c0c0f] shrink-0">
           <div className="text-[11px] text-zinc-400">
             {stageLabel ? (
               <span className="inline-flex items-center gap-1.5 text-zinc-200">

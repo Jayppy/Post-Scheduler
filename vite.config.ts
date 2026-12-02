@@ -12,17 +12,61 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png'],
+        includeAssets: [
+          'icon.svg',
+          'apple-touch-icon.png',
+          'pwa-192x192.png',
+          'pwa-512x512.png',
+          'pwa-maskable-512x512.png',
+        ],
         manifest: {
           id: '/',
-          name: '74 STUDIO SOCIAL HUB',
-          short_name: '74 STUDIO',
+          name: '74 Studio Social Hub',
+          short_name: '74 Studio',
           description: 'Behind The Release & 74 STUDIO unified AI Creative Studio, Video Studio, Social Hub, and Artist Assistant.',
+          lang: 'en',
+          dir: 'ltr',
           theme_color: '#09090b',
           background_color: '#09090b',
           display: 'standalone',
+          orientation: 'any',
           start_url: '/',
           scope: '/',
+          prefer_related_applications: false,
+          categories: ['social', 'productivity', 'photo', 'music'],
+          launch_handler: {
+            client_mode: 'focus-existing',
+          },
+          shortcuts: [
+            {
+              name: 'New Post',
+              short_name: 'Post',
+              description: 'Compose and publish or schedule to Instagram & YouTube',
+              url: '/behind-the-release/composer',
+              icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
+            {
+              name: 'Video Studio',
+              short_name: 'Video',
+              description: 'Create and export vertical 9:16 videos',
+              url: '/behind-the-release/studio/video-studio',
+              icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
+            {
+              name: 'Reels & Shorts',
+              short_name: 'Reels',
+              description: 'Edit phone clips into vertical Reels & Shorts',
+              url: '/behind-the-release/studio/reels',
+              icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
+            {
+              name: 'Publishing Queue',
+              short_name: 'Queue',
+              description: 'Review scheduled and live posts',
+              url: '/behind-the-release/queue',
+              icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
+          ],
           icons: [
             {
               src: '/pwa-192x192.png',
@@ -47,11 +91,37 @@ export default defineConfig(() => {
         workbox: {
           cleanupOutdatedCaches: true,
           maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
-          // Never hijack API, OAuth callbacks, webhooks, or auth paths
-          navigateFallbackDenylist: [/^\/api\//, /^\/auth\//],
+          // Never hijack API, OAuth callbacks, webhooks, audio streams, auth paths, Digital Asset Links, or PWA control files
+          navigateFallbackDenylist: [
+            /^\/api\//,
+            /^\/auth\//,
+            /^\/audio\/bgm\//,
+            /^\/\.well-known\//,
+            /^\/sw\.js$/,
+            /^\/registerSW\.js$/,
+            /^\/manifest\.webmanifest$/,
+            /^\/workbox-.*\.js$/,
+          ],
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-          // Only cache static fonts; NEVER cache API responses, OAuth, tokens, or private chat payloads
+          // Explicit NetworkOnly rules precede static font caching so auth, API, OAuth,
+          // Digital Asset Links, Firebase, and Supabase requests are never cached by the SW.
           runtimeCaching: [
+            {
+              urlPattern: /^https?:\/\/[^/]+\/(?:api|auth|\.well-known)(?:\/|$)/i,
+              handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: /^https:\/\/(?:identitytoolkit|securetoken|firestore|firebaseinstallations|oauth2|www)\.googleapis\.com\/.*/i,
+              handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: /^https:\/\/(?:accounts\.google\.com|graph\.facebook\.com|graph\.instagram\.com|api\.instagram\.com)\/.*/i,
+              handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: /^https:\/\/[^/]+\.supabase\.(?:co|in)\/.*/i,
+              handler: 'NetworkOnly',
+            },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'CacheFirst',

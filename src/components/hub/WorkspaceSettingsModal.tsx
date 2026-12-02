@@ -3,6 +3,7 @@ import { Upload, X } from 'lucide-react';
 import { useStudio } from '../../context/StudioContext';
 import { fileToDataUrl } from '../../services/idb';
 import { Workspace } from '../../types/studio';
+import { AuditLogViewer } from './AuditLogViewer';
 
 interface WorkspaceSettingsModalProps {
   open: boolean;
@@ -40,16 +41,18 @@ export const WorkspaceSettingsModal: React.FC<WorkspaceSettingsModalProps> = ({ 
     onClose();
   };
 
+  const [activeTab, setActiveTab] = useState<'identity' | 'audit'>('identity');
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
-      <div className="w-full max-w-2xl rounded-xl bg-[#111114] border border-zinc-800 shadow-2xl overflow-hidden max-h-[90vh] flex flex-col">
+      <div className="w-full max-w-3xl rounded-xl bg-[#111114] border border-zinc-800 shadow-2xl overflow-hidden max-h-[90vh] flex flex-col">
         <div className="px-6 py-4 border-b border-zinc-800 flex items-center justify-between">
           <div>
             <h2 className="text-base font-semibold text-zinc-100">
-              {activeWorkspace.name} · Brand Identity Settings
+              {activeWorkspace.name} · Workspace Settings & Observability
             </h2>
             <p className="text-xs text-zinc-400 mt-0.5">
-              Configure the visual identity, voice, and defaults for Behind the Release.
+              Manage brand identity and review read-only database audit logs.
             </p>
           </div>
           <button
@@ -61,28 +64,59 @@ export const WorkspaceSettingsModal: React.FC<WorkspaceSettingsModalProps> = ({ 
           </button>
         </div>
 
-        <form onSubmit={handleSaveEdit} className="p-6 overflow-y-auto space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs font-medium text-zinc-300 mb-1.5">Workspace Name</label>
-              <input
-                type="text"
-                value={form.name}
-                onChange={(e) => setForm({ ...form, name: e.target.value })}
-                className="w-full px-3 py-2 rounded-md bg-[#09090b] border border-zinc-800 text-xs text-zinc-100"
-                required
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-zinc-300 mb-1.5">Tagline</label>
-              <input
-                type="text"
-                value={form.tagline}
-                onChange={(e) => setForm({ ...form, tagline: e.target.value })}
-                className="w-full px-3 py-2 rounded-md bg-[#09090b] border border-zinc-800 text-xs text-zinc-100"
-              />
-            </div>
+        <div className="flex items-center gap-2 px-6 pt-3 bg-zinc-900/60 border-b border-zinc-800 text-xs">
+          <button
+            type="button"
+            onClick={() => setActiveTab('identity')}
+            className={`px-3 py-2 font-medium border-b-2 transition-colors ${
+              activeTab === 'identity'
+                ? 'border-sky-500 text-sky-400'
+                : 'border-transparent text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            Brand Identity Settings
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('audit')}
+            className={`px-3 py-2 font-medium border-b-2 transition-colors ${
+              activeTab === 'audit'
+                ? 'border-sky-500 text-sky-400'
+                : 'border-transparent text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            System Audit Logs & Events
+          </button>
+        </div>
+
+        {activeTab === 'audit' ? (
+          <div className="p-6 overflow-y-auto">
+            <AuditLogViewer />
           </div>
+        ) : (
+          <form onSubmit={handleSaveEdit} className="p-6 overflow-y-auto space-y-4">
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-zinc-300 mb-1.5">Workspace Name</label>
+                  <input
+                    type="text"
+                    value={form.name}
+                    onChange={(e) => setForm({ ...form, name: e.target.value })}
+                    className="w-full px-3 py-2 rounded-md bg-[#09090b] border border-zinc-800 text-xs text-zinc-100"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-zinc-300 mb-1.5">Tagline</label>
+                  <input
+                    type="text"
+                    value={form.tagline}
+                    onChange={(e) => setForm({ ...form, tagline: e.target.value })}
+                    className="w-full px-3 py-2 rounded-md bg-[#09090b] border border-zinc-800 text-xs text-zinc-100"
+                  />
+                </div>
+              </div>
 
           <div>
             <label className="block text-xs font-medium text-zinc-300 mb-1.5">Brand Voice Profile</label>
@@ -223,7 +257,9 @@ export const WorkspaceSettingsModal: React.FC<WorkspaceSettingsModalProps> = ({ 
               Save Identity Settings
             </button>
           </div>
+        </div>
         </form>
+        )}
       </div>
     </div>
   );

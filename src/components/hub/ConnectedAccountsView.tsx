@@ -38,6 +38,7 @@ import {
   rehydrateBackendJob,
 } from '../../utils/jobRecovery';
 import { SendConfirmationModal, SendModalInput } from './SendConfirmationModal';
+import { isAndroidDevice, isStandaloneDisplayMode } from '../../utils/mobileShare';
 
 export const ConnectedAccountsView: React.FC = () => {
   const { activeWorkspace, workspaceMedia, setNavSection, notify } = useStudio();
@@ -103,11 +104,44 @@ export const ConnectedAccountsView: React.FC = () => {
     return subscribeWorkspace(activeWorkspace.id);
   }, [activeWorkspace.id, subscribeWorkspace]);
 
+  // Handle same-tab mobile / TWA OAuth redirect return query parameters
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const oauthStatus = params.get('oauth_status');
+    if (!oauthStatus) return;
+
+    const platform = params.get('platform') === 'youtube' ? 'YouTube' : 'Instagram';
+    if (oauthStatus === 'success') {
+      const accountName = params.get('accountName') || 'Account';
+      notify(
+        'success',
+        `${platform} connected`,
+        `${accountName} linked exclusively to ${activeWorkspace.name}.`
+      );
+      loadData(false);
+    } else if (oauthStatus === 'error') {
+      notify('error', `${platform} connection failed`, params.get('error') || 'Authorization cancelled.');
+    }
+
+    params.delete('oauth_status');
+    params.delete('platform');
+    params.delete('accountName');
+    params.delete('error');
+    const cleanQuery = params.toString();
+    const cleanUrl = `${window.location.pathname}${cleanQuery ? `?${cleanQuery}` : ''}${window.location.hash}`;
+    window.history.replaceState(null, '', cleanUrl);
+  }, [activeWorkspace.name, loadData, notify]);
+
   // Listen for OAuth popup completion
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
       const origin = event.origin;
-      if (!origin.endsWith('.run.app') && !origin.includes('localhost')) {
+      if (
+        origin !== window.location.origin &&
+        !origin.endsWith('.run.app') &&
+        !origin.includes('localhost')
+      ) {
         return;
       }
       if (event.data?.type === 'OAUTH_AUTH_SUCCESS') {
@@ -131,10 +165,14 @@ export const ConnectedAccountsView: React.FC = () => {
     setConnectingPlatform(platform);
     try {
       const authUrl = await integrationsClient.getOAuthUrl(activeWorkspace.id, platform);
+      // Inside Android standalone PWA / TWA or mobile browsers, same-tab redirect avoids popup blockers and dead-end Custom Tabs
+      if (isStandaloneDisplayMode() || isAndroidDevice()) {
+        window.location.assign(authUrl);
+        return;
+      }
       const popup = window.open(authUrl, `${platform}_oauth_${activeWorkspace.id}`, 'width=640,height=760');
       if (!popup) {
-        setConnectingPlatform(null);
-        notify('warning', 'Popup blocked', 'Allow popups in your browser to complete OAuth sign-in.');
+        window.location.assign(authUrl);
       }
     } catch (err) {
       setConnectingPlatform(null);

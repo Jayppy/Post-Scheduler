@@ -28,7 +28,6 @@ import {
 } from './supabase/client';
 import {
   assertSyncOk,
-  callSupabaseRpc,
   deleteRowFromSupabase,
   fetchRowsFromSupabase,
   SupabasePersistenceError,
@@ -38,6 +37,12 @@ import {
   authAndIntegrationMutationLimiter,
   integrationReadLimiter,
 } from './rateLimiters';
+import {
+  buildRichYouTubeTags,
+  fitYouTubeApiTags,
+  formatHashtagsForCaption,
+  parseTagInput,
+} from '../src/utils/youtubeTags';
 
 export type ConnectedPlatform = 'youtube' | 'instagram';
 export type SocialFormat = 'youtube-shorts' | 'instagram-reel' | 'instagram-carousel' | 'instagram-feed';
@@ -556,9 +561,6 @@ interface SupabaseScheduledJobRow {
   timezone?: string | null;
   campaign_id?: string | null;
   media_asset_ids_json?: string[] | null;
-  preserved_media_count?: number | null;
-  media_refs_json?: StoredMediaRef[] | null;
-  public_base_url?: string | null;
   status: JobLifecycleStatus;
   attempts: number;
   published_at?: string | null;
@@ -585,24 +587,25 @@ interface SupabasePublishHistoryRow {
   timestamp: string;
 }
 
-interface SupabaseIdempotencyRow {
+interface SupabaseMediaAssetRow {
+  id: string;
   owner_uid: string;
   workspace_id: string;
-  post_id: string;
-  platform: ConnectedPlatform;
-  job_id?: string | null;
-  status: 'publishing' | 'published' | 'failed' | 'needs_reconciliation';
-  in_flight_id?: string | null;
-  platform_post_id?: string | null;
-  result_url?: string | null;
-  last_error?: string | null;
-  attempts: number;
-  published_at?: string | null;
+  name: string;
+  media_type: string;
+  mime_type: string;
+  storage_bucket?: string | null;
+  storage_path?: string | null;
+  metadata_json?: {
+    jobId?: string;
+    index?: number;
+    byteLength?: number;
+  } | null;
 }
 
 function hydrateJobFromRow(
   row: SupabaseScheduledJobRow,
-  idempotencyRows: SupabaseIdempotencyRow[] = []
+  mediaAssetMap?: Map<string, SupabaseMediaAssetRow>
 ): ScheduledPublishJob {
   const baseDests =
     Array.isArray(row.destinations_json) && row.destinations_json.length > 0
@@ -618,38 +621,24 @@ function hydrateJobFromRow(
           statusHint: row.status,
         });
 
-  const mergedDests: DestinationPublishState[] = baseDests.map((d) => {
-    const idem = idempotencyRows.find(
-      (r) =>
-        r.workspace_id === row.workspace_id &&
-        (r.post_id === row.post_id || r.job_id === row.id) &&
-        r.platform === d.platform
-    );
-    if (!idem) return d;
-    if (idem.status === 'published') {
-      return {
-        ...d,
-        status: 'published',
-        platformPostId: idem.platform_post_id || d.platformPostId,
-        resultUrl: idem.result_url || d.resultUrl,
-        publishedAt: idem.published_at || d.publishedAt,
-        needsReconciliation: false,
-        error: undefined,
-      };
-    }
-    if (idem.status === 'needs_reconciliation') {
-      return {
-        ...d,
-        status: 'failed',
-        inFlightId: idem.in_flight_id || d.inFlightId,
-        needsReconciliation: true,
-        error: idem.last_error || d.error,
-      };
-    }
-    return d;
-  });
+  const mediaAssetIds = Array.isArray(row.media_asset_ids_json) ? row.media_asset_ids_json : [];
+  const mediaRefs: StoredMediaRef[] = [];
+  if (mediaAssetMap && mediaAssetIds.length > 0) {
+    mediaAssetIds.forEach((assetId, idx) => {
+      const asset = mediaAssetMap.get(assetId);
+      if (asset && asset.storage_path) {
+        mediaRefs.push({
+          index: typeof asset.metadata_json?.index === 'number' ? asset.metadata_json.index : idx,
+          filename: asset.name,
+          mimeType: asset.mime_type,
+          storageBucket: 'social-media',
+          objectPath: asset.storage_path,
+          byteLength: Number(asset.metadata_json?.byteLength || 0),
+        });
+      }
+    });
+  }
 
-  const mediaRefs = Array.isArray(row.media_refs_json) ? row.media_refs_json : [];
   const job: ScheduledPublishJob = {
     id: row.id,
     workspaceId: row.workspace_id,
@@ -657,18 +646,16 @@ function hydrateJobFromRow(
     title: row.title,
     platform: row.platform,
     platforms: Array.isArray(row.platforms_json) ? row.platforms_json : undefined,
-    destinations: mergedDests,
+    destinations: baseDests,
     caption: row.caption || '',
     hashtags: Array.isArray(row.hashtags_json) ? row.hashtags_json : [],
     youtubePrivacyStatus: row.youtube_privacy_status || undefined,
     scheduledIso: row.scheduled_iso,
     timezone: row.timezone || 'Africa/Lagos',
     campaignId: row.campaign_id || undefined,
-    mediaAssetIds: Array.isArray(row.media_asset_ids_json) ? row.media_asset_ids_json : [],
-    preservedMediaCount:
-      mediaRefs.length > 0 ? mediaRefs.length : Number(row.preserved_media_count || 0),
-    publicBaseUrl: row.public_base_url || undefined,
-    mediaRefs,
+    mediaAssetIds,
+    mediaRefs: mediaRefs.length > 0 ? mediaRefs : undefined,
+    preservedMediaCount: mediaRefs.length > 0 ? mediaRefs.length : undefined,
     mediaItems: [],
     status: row.status,
     attempts: Number(row.attempts || 0),
@@ -734,6 +721,31 @@ async function persistScheduledJobAuthoritative(
     if (job.mediaItems && job.mediaItems.length > 0 && (!job.mediaRefs || job.mediaRefs.length === 0)) {
       job.mediaRefs = await uploadJobMediaItemsToStorage(ownerUid, job.id, job.mediaItems);
       job.preservedMediaCount = job.mediaRefs.length;
+
+      const mediaAssetRows = job.mediaRefs.map((ref) => {
+        const assetId = `sma_${job.id}_${ref.index}`;
+        return {
+          id: assetId,
+          owner_uid: ownerUid,
+          workspace_id: job.workspaceId,
+          name: ref.filename,
+          media_type: ref.mimeType.startsWith('video/') ? 'video' : 'image',
+          mime_type: ref.mimeType,
+          storage_bucket: ref.storageBucket,
+          storage_path: ref.objectPath,
+          metadata_json: {
+            jobId: job.id,
+            index: ref.index,
+            byteLength: ref.byteLength,
+          },
+          created_at: job.createdAt,
+        };
+      });
+      if (mediaAssetRows.length > 0) {
+        assertSyncOk(await syncRowsToSupabase('media_assets', mediaAssetRows, 'owner_uid,id'));
+        const newIds = mediaAssetRows.map((r) => r.id);
+        job.mediaAssetIds = Array.from(new Set([...(job.mediaAssetIds || []), ...newIds]));
+      }
     }
 
     const row = {
@@ -752,12 +764,6 @@ async function persistScheduledJobAuthoritative(
       timezone: job.timezone || 'Africa/Lagos',
       campaign_id: job.campaignId || null,
       media_asset_ids_json: job.mediaAssetIds || [],
-      preserved_media_count:
-        job.mediaRefs && job.mediaRefs.length > 0
-          ? job.mediaRefs.length
-          : job.preservedMediaCount ?? 0,
-      media_refs_json: job.mediaRefs || [],
-      public_base_url: job.publicBaseUrl || null,
       status: job.status,
       attempts: job.attempts || 0,
       published_at: job.publishedAt || null,
@@ -787,27 +793,35 @@ async function persistScheduledJobAuthoritative(
   return job;
 }
 
+async function fetchOwnerMediaAssetMap(ownerUid: string): Promise<Map<string, SupabaseMediaAssetRow>> {
+  const map = new Map<string, SupabaseMediaAssetRow>();
+  const res = await fetchRowsFromSupabase<SupabaseMediaAssetRow>('media_assets', ownerUid);
+  if (res.ok && Array.isArray(res.data)) {
+    for (const row of res.data) {
+      map.set(row.id, row);
+    }
+  }
+  return map;
+}
+
 async function listScheduledJobsAuthoritative(
   ownerUid: string,
   workspaceId?: string
 ): Promise<ScheduledPublishJob[]> {
   if (isSupabaseConfigured()) {
     const filters = workspaceId ? { workspace_id: workspaceId } : undefined;
-    const [jobRows, idemRows] = await Promise.all([
-      fetchRowsFromSupabase<SupabaseScheduledJobRow>(
-        'scheduled_jobs',
-        ownerUid,
-        { column: 'updated_at', ascending: false },
-        filters
-      ).then((r) => assertSyncOk(r) || []),
-      fetchRowsFromSupabase<SupabaseIdempotencyRow>(
-        'publish_idempotency',
-        ownerUid,
-        undefined,
-        filters
-      ).then((r) => assertSyncOk(r) || []),
-    ]);
-    return jobRows.map((row) => hydrateJobFromRow(row, idemRows));
+    const jobRows =
+      assertSyncOk(
+        await fetchRowsFromSupabase<SupabaseScheduledJobRow>(
+          'scheduled_jobs',
+          ownerUid,
+          { column: 'updated_at', ascending: false },
+          filters
+        )
+      ) || [];
+    const needsAssets = jobRows.some((r) => Array.isArray(r.media_asset_ids_json) && r.media_asset_ids_json.length > 0);
+    const assetMap = needsAssets ? await fetchOwnerMediaAssetMap(ownerUid) : undefined;
+    return jobRows.map((row) => hydrateJobFromRow(row, assetMap));
   }
 
   if (isProductionRuntime()) {
@@ -838,16 +852,9 @@ async function getScheduledJobAuthoritative(
       ) || [];
     const row = rows[0];
     if (!row) return null;
-    const idemRows =
-      assertSyncOk(
-        await fetchRowsFromSupabase<SupabaseIdempotencyRow>(
-          'publish_idempotency',
-          ownerUid,
-          undefined,
-          { workspace_id: row.workspace_id, post_id: row.post_id }
-        )
-      ) || [];
-    return hydrateJobFromRow(row, idemRows);
+    const needsAssets = Array.isArray(row.media_asset_ids_json) && row.media_asset_ids_json.length > 0;
+    const assetMap = needsAssets ? await fetchOwnerMediaAssetMap(ownerUid) : undefined;
+    return hydrateJobFromRow(row, assetMap);
   }
 
   if (isProductionRuntime()) {
@@ -1754,11 +1761,12 @@ async function publishToYouTube(
   }
 ): Promise<{ videoId: string; url: string }> {
   let token = await ensureFreshYouTubeToken(conn);
+  const apiTags = fitYouTubeApiTags(opts.tags);
   const metadata = {
     snippet: {
       title: opts.title.slice(0, 100),
       description: opts.description.slice(0, 4900),
-      tags: opts.tags.map((t) => t.replace(/^#/, '')).filter(Boolean).slice(0, 15),
+      tags: apiTags,
       categoryId: '10',
     },
     status: {
@@ -2161,59 +2169,9 @@ async function reconcileDestinationOnPlatform(
   job: ScheduledPublishJob,
   dest: DestinationPublishState
 ): Promise<{ reconciledPublished: boolean; indeterminate?: boolean; detail: string }> {
-  const lockPostId = job.postId || job.id;
-  let inFlightId = dest.inFlightId;
-
-  if (!inFlightId && isSupabaseConfigured()) {
-    const rows =
-      assertSyncOk(
-        await fetchRowsFromSupabase<SupabaseIdempotencyRow>(
-          'publish_idempotency',
-          ownerUid,
-          undefined,
-          { workspace_id: job.workspaceId, post_id: lockPostId, platform: dest.platform }
-        )
-      ) || [];
-    if (rows[0]?.status === 'published') {
-      dest.status = 'published';
-      dest.platformPostId = rows[0].platform_post_id || dest.platformPostId;
-      dest.resultUrl = rows[0].result_url || dest.resultUrl;
-      dest.publishedAt = rows[0].published_at || dest.publishedAt || new Date().toISOString();
-      dest.needsReconciliation = false;
-      dest.error = undefined;
-      return {
-        reconciledPublished: true,
-        detail: `${dest.platform} was already confirmed published in durable lock ledger.`,
-      };
-    }
-    inFlightId = rows[0]?.in_flight_id || undefined;
-    if (inFlightId) dest.inFlightId = inFlightId;
-  }
+  const inFlightId = dest.inFlightId;
 
   if (!inFlightId) {
-    if (isSupabaseConfigured()) {
-      const rpcRes = await callSupabaseRpc<{ ok?: boolean; code?: string; error?: string }>(
-        'reconcile_publish_destination',
-        {
-          p_owner_uid: ownerUid,
-          p_workspace_id: job.workspaceId,
-          p_post_id: lockPostId,
-          p_platform: dest.platform,
-          p_reconciled_published: false,
-          p_platform_post_id: null,
-          p_result_url: null,
-          p_detail: 'No in-flight upload ID recorded. Destination is safe to retry.',
-        }
-      );
-      const data = assertSyncOk(rpcRes);
-      if (!data?.ok) {
-        return {
-          reconciledPublished: false,
-          indeterminate: true,
-          detail: data?.error || 'Reconciliation blocked while an active publish lease is still running.',
-        };
-      }
-    }
     dest.needsReconciliation = false;
     return {
       reconciledPublished: false,
@@ -2246,29 +2204,14 @@ async function reconcileDestinationOnPlatform(
         error?: { message?: string };
       };
       if (!containerRes.ok && containerJson.error) {
-        // Keep needsReconciliation=true if platform returned API/transient error
         return {
           reconciledPublished: false,
           indeterminate: true,
-          detail: `Instagram status check returned an error (${containerJson.error.message || containerRes.status}); lock preserved to prevent duplicate publish.`,
+          detail: `Instagram status check returned an error (${containerJson.error.message || containerRes.status}); safe retry recommended.`,
         };
       }
       if (containerJson.status_code === 'PUBLISHED') {
         const resultUrl = dest.resultUrl || `https://www.instagram.com/${conn.accountHandle || ''}`;
-        if (isSupabaseConfigured()) {
-          assertSyncOk(
-            await callSupabaseRpc('reconcile_publish_destination', {
-              p_owner_uid: ownerUid,
-              p_workspace_id: job.workspaceId,
-              p_post_id: lockPostId,
-              p_platform: dest.platform,
-              p_reconciled_published: true,
-              p_platform_post_id: inFlightId,
-              p_result_url: resultUrl,
-              p_detail: 'Instagram confirmed container was already PUBLISHED.',
-            })
-          );
-        }
         dest.status = 'published';
         dest.platformPostId = dest.platformPostId || inFlightId;
         dest.publishedAt = dest.publishedAt || new Date().toISOString();
@@ -2277,29 +2220,12 @@ async function reconcileDestinationOnPlatform(
         dest.resultUrl = resultUrl;
         return {
           reconciledPublished: true,
-          detail: 'Instagram confirmed the interrupted container was already PUBLISHED.',
+          detail: 'Instagram confirmed container was already PUBLISHED.',
         };
       }
 
       if (containerJson.status_code === 'ERROR' || containerJson.status_code === 'EXPIRED' || containerJson.status_code === 'FINISHED') {
         const detail = `Container state: ${containerJson.status_code} (not published). Safe to retry.`;
-        if (isSupabaseConfigured()) {
-          const rpc = assertSyncOk(
-            await callSupabaseRpc<{ ok?: boolean; error?: string }>('reconcile_publish_destination', {
-              p_owner_uid: ownerUid,
-              p_workspace_id: job.workspaceId,
-              p_post_id: lockPostId,
-              p_platform: dest.platform,
-              p_reconciled_published: false,
-              p_platform_post_id: null,
-              p_result_url: null,
-              p_detail: detail,
-            })
-          );
-          if (!rpc?.ok) {
-            return { reconciledPublished: false, indeterminate: true, detail: rpc?.error || 'Reconciliation blocked.' };
-          }
-        }
         dest.needsReconciliation = false;
         dest.inFlightId = undefined;
         dest.error = detail;
@@ -2309,14 +2235,13 @@ async function reconcileDestinationOnPlatform(
       return {
         reconciledPublished: false,
         indeterminate: true,
-        detail: `Instagram container is still in state "${containerJson.status_code || 'UNKNOWN'}". Keeping reconciliation lock until status settles.`,
+        detail: `Instagram container is still in state "${containerJson.status_code || 'UNKNOWN'}".`,
       };
     } catch {
-      // NEVER clear needsReconciliation when Meta Graph cannot be reached!
       return {
         reconciledPublished: false,
         indeterminate: true,
-        detail: 'Could not reach Instagram to verify container status; keeping lock intact to prevent duplicate publish.',
+        detail: 'Could not reach Instagram to verify container status.',
       };
     }
   } else {
@@ -2344,25 +2269,11 @@ async function reconcileDestinationOnPlatform(
         return {
           reconciledPublished: false,
           indeterminate: true,
-          detail: `YouTube verification returned HTTP ${res.status}; keeping lock intact to prevent duplicate upload.`,
+          detail: `YouTube verification returned HTTP ${res.status}.`,
         };
       }
       if (data.items && data.items.length > 0) {
         const resultUrl = `https://youtube.com/shorts/${inFlightId}`;
-        if (isSupabaseConfigured()) {
-          assertSyncOk(
-            await callSupabaseRpc('reconcile_publish_destination', {
-              p_owner_uid: ownerUid,
-              p_workspace_id: job.workspaceId,
-              p_post_id: lockPostId,
-              p_platform: dest.platform,
-              p_reconciled_published: true,
-              p_platform_post_id: inFlightId,
-              p_result_url: resultUrl,
-              p_detail: `YouTube confirmed video ${inFlightId} is already uploaded.`,
-            })
-          );
-        }
         dest.status = 'published';
         dest.platformPostId = inFlightId;
         dest.resultUrl = resultUrl;
@@ -2376,33 +2287,15 @@ async function reconcileDestinationOnPlatform(
       }
 
       const detail = 'No uploaded YouTube video found for interrupted attempt. Safe to retry.';
-      if (isSupabaseConfigured()) {
-        const rpc = assertSyncOk(
-          await callSupabaseRpc<{ ok?: boolean; error?: string }>('reconcile_publish_destination', {
-            p_owner_uid: ownerUid,
-            p_workspace_id: job.workspaceId,
-            p_post_id: lockPostId,
-            p_platform: dest.platform,
-            p_reconciled_published: false,
-            p_platform_post_id: null,
-            p_result_url: null,
-            p_detail: detail,
-          })
-        );
-        if (!rpc?.ok) {
-          return { reconciledPublished: false, indeterminate: true, detail: rpc?.error || 'Reconciliation blocked.' };
-        }
-      }
       dest.needsReconciliation = false;
       dest.inFlightId = undefined;
       dest.error = detail;
       return { reconciledPublished: false, detail };
     } catch {
-      // NEVER clear needsReconciliation when YouTube cannot be reached!
       return {
         reconciledPublished: false,
         indeterminate: true,
-        detail: 'Could not reach YouTube to verify upload; keeping lock intact to prevent duplicate video.',
+        detail: 'Could not reach YouTube to verify upload.',
       };
     }
   }
@@ -2437,126 +2330,17 @@ async function sendSingleDestination(
   }
 
   const lockPostId = job.postId && job.postId !== 'immediate' ? job.postId : job.id;
-  const supabaseEnabled = isSupabaseConfigured();
-  const lockToken = crypto.randomBytes(16).toString('hex');
-  const devLockKey = `${ownerUid}:${job.workspaceId}:${lockPostId}:${dest.platform}`;
-  let lockHeld = false;
-  let recordedInFlightId: string | undefined = dest.inFlightId;
-
-  if (supabaseEnabled) {
-    const lockRes = await callSupabaseRpc<{
-      ok?: boolean;
-      outcome?: string;
-      lock_token?: string;
-      in_flight_id?: string;
-      platform_post_id?: string;
-      result_url?: string;
-      published_at?: string;
-      last_error?: string;
-      error?: string;
-    }>('acquire_publish_destination_lock', {
-      p_owner_uid: ownerUid,
-      p_workspace_id: job.workspaceId,
-      p_post_id: lockPostId,
-      p_platform: dest.platform,
-      p_job_id: job.id.startsWith('pub-') ? null : job.id,
-      p_lock_token: lockToken,
-      p_lease_seconds: 600,
-    });
-    const lockData = assertSyncOk(lockRes);
-    if (!lockData?.ok) {
-      if (lockData?.outcome === 'already_published') {
-        dest.status = 'published';
-        dest.platformPostId = lockData.platform_post_id || dest.platformPostId;
-        dest.resultUrl = lockData.result_url || dest.resultUrl;
-        dest.publishedAt = lockData.published_at || dest.publishedAt;
-        dest.needsReconciliation = false;
-        dest.error = undefined;
-        return {
-          ok: false,
-          conflict: true,
-          statusCode: 409,
-          code: 'ALREADY_PUBLISHED',
-          error: `${dest.platform} was already published (${lockData.result_url || lockData.platform_post_id || 'done'}). Duplication prevented.`,
-          resultUrl: lockData.result_url,
-          platformPostId: lockData.platform_post_id,
-        };
-      }
-      if (lockData?.outcome === 'in_progress') {
-        return {
-          ok: false,
-          conflict: true,
-          statusCode: 409,
-          code: 'PUBLISH_IN_PROGRESS',
-          error: `${dest.platform} publish is already in progress. Duplicate request blocked.`,
-        };
-      }
-      if (lockData?.outcome === 'needs_reconciliation') {
-        dest.status = 'failed';
-        dest.needsReconciliation = true;
-        dest.inFlightId = lockData.in_flight_id || dest.inFlightId;
-        dest.error =
-          lockData.last_error ||
-          `Previous ${dest.platform} publish was interrupted with in-flight ID "${lockData.in_flight_id || ''}". Reconcile platform status before retrying.`;
-        if (persistJobRecord) {
-          await persistScheduledJobAuthoritative(ownerUid, job).catch(() => {});
-        }
-        return {
-          ok: false,
-          conflict: true,
-          statusCode: 409,
-          code: 'NEEDS_RECONCILIATION',
-          error: dest.error,
-        };
-      }
-      return {
-        ok: false,
-        statusCode: 400,
-        error: lockData?.error || 'Could not acquire publishing lock.',
-      };
-    }
-    lockHeld = true;
-  } else {
-    if (isProductionRuntime()) {
-      throw new SupabasePersistenceError({
-        ok: false,
-        code: 'SUPABASE_NOT_CONFIGURED',
-        message: 'Supabase must be configured in production for publishing locks.',
-        retriable: false,
-        statusCode: 503,
-      });
-    }
-    const priorDirect = devPublishedDirectKeys.get(`${job.workspaceId}:${lockPostId}:${dest.platform}`);
-    if (priorDirect) {
-      return {
-        ok: false,
-        conflict: true,
-        statusCode: 409,
-        code: 'ALREADY_PUBLISHED',
-        error: `${dest.platform} was already published (${priorDirect.resultUrl || priorDirect.platformPostId || 'done'}). Duplication prevented.`,
-      };
-    }
-    if (devActivePublishingKeys.has(devLockKey)) {
-      return {
-        ok: false,
-        conflict: true,
-        statusCode: 409,
-        code: 'PUBLISH_IN_PROGRESS',
-        error: `${dest.platform} publish is already in progress for this post.`,
-      };
-    }
-    if (dest.needsReconciliation) {
-      return {
-        ok: false,
-        conflict: true,
-        statusCode: 409,
-        code: 'NEEDS_RECONCILIATION',
-        error: `Previous ${dest.platform} publish requires reconciliation before retrying.`,
-      };
-    }
-    devActivePublishingKeys.add(devLockKey);
-    lockHeld = true;
+  const lockKey = `${ownerUid}:${job.workspaceId}:${lockPostId}:${dest.platform}`;
+  if (devActivePublishingKeys.has(lockKey)) {
+    return {
+      ok: false,
+      conflict: true,
+      statusCode: 409,
+      code: 'PUBLISH_IN_PROGRESS',
+      error: `${dest.platform} publish is already in progress for this post.`,
+    };
   }
+  devActivePublishingKeys.add(lockKey);
 
   dest.status = 'publishing';
   dest.attempts = (dest.attempts || 0) + 1;
@@ -2566,34 +2350,12 @@ async function sendSingleDestination(
   job.updatedAt = new Date().toISOString();
   if (persistJobRecord) {
     await persistScheduledJobAuthoritative(ownerUid, job);
-  } else if (!supabaseEnabled && !isProductionRuntime()) {
-    saveVaultToDisk();
   }
 
   const recordInFlight = async (inFlightId: string) => {
-    recordedInFlightId = inFlightId;
     dest.inFlightId = inFlightId;
-    if (supabaseEnabled) {
-      const recRes = await callSupabaseRpc<{ ok?: boolean; code?: string; error?: string }>(
-        'record_publish_in_flight_id',
-        {
-          p_owner_uid: ownerUid,
-          p_workspace_id: job.workspaceId,
-          p_post_id: lockPostId,
-          p_platform: dest.platform,
-          p_lock_token: lockToken,
-          p_in_flight_id: inFlightId,
-        }
-      );
-      const recData = assertSyncOk(recRes);
-      if (!recData?.ok) {
-        throw new Error(recData?.error || 'Publish lock lost before completing upload.');
-      }
-    }
     if (persistJobRecord) {
       await persistScheduledJobAuthoritative(ownerUid, job).catch(() => {});
-    } else if (!supabaseEnabled && !isProductionRuntime()) {
-      saveVaultToDisk();
     }
   };
 
@@ -2613,14 +2375,24 @@ async function sendSingleDestination(
       if (!videoItem) {
         throw new Error('YouTube Shorts requires a rendered MP4 video file.');
       }
-      const tags = dest.youtubeTags && dest.youtubeTags.length > 0 ? dest.youtubeTags : job.hashtags;
+      const suppliedTags = dest.youtubeTags && dest.youtubeTags.length > 0 ? dest.youtubeTags : job.hashtags;
+      const expandedTags = buildRichYouTubeTags({
+        title: dest.youtubeTitle || job.title,
+        caption: dest.youtubeDescription !== undefined ? dest.youtubeDescription : job.caption,
+        existingTags: suppliedTags,
+        platform: 'youtube-shorts',
+        minCount: 14,
+        targetCount: 16,
+        asHashtags: false,
+      });
       const rawDesc = dest.youtubeDescription !== undefined ? dest.youtubeDescription : job.caption;
-      const fullDesc = `${rawDesc}\n\n${tags.join(' ')}`.trim();
+      const descHashtagBlock = formatHashtagsForCaption(expandedTags, 15, rawDesc);
+      const fullDesc = descHashtagBlock ? `${rawDesc}\n\n${descHashtagBlock}`.trim() : rawDesc.trim();
 
       const ytRes = await publishToYouTube(conn, {
         title: (dest.youtubeTitle || job.title || '74 STUDIO Release').trim(),
         description: fullDesc,
-        tags,
+        tags: expandedTags,
         videoBuffer: videoItem.buffer,
         mimeType: videoItem.mimeType,
         privacyStatus: dest.youtubePrivacyStatus || job.youtubePrivacyStatus || 'public',
@@ -2628,33 +2400,6 @@ async function sendSingleDestination(
       });
 
       const publishedIso = new Date().toISOString();
-      if (supabaseEnabled) {
-        const compRes = await callSupabaseRpc<{ ok?: boolean; error?: string }>(
-          'complete_publish_destination_success',
-          {
-            p_owner_uid: ownerUid,
-            p_workspace_id: job.workspaceId,
-            p_post_id: lockPostId,
-            p_platform: 'youtube',
-            p_lock_token: lockToken,
-            p_platform_post_id: ytRes.videoId,
-            p_result_url: ytRes.url,
-            p_published_at: publishedIso,
-          }
-        );
-        const comp = assertSyncOk(compRes);
-        if (!comp?.ok) {
-          throw new Error(comp?.error || 'Publish lock token mismatch on completion.');
-        }
-      } else {
-        devPublishedDirectKeys.set(`${job.workspaceId}:${lockPostId}:youtube`, {
-          platformPostId: ytRes.videoId,
-          resultUrl: ytRes.url,
-          publishedAt: publishedIso,
-        });
-      }
-      lockHeld = false;
-
       dest.status = 'published';
       dest.publishedAt = publishedIso;
       dest.platformPostId = ytRes.videoId;
@@ -2674,45 +2419,19 @@ async function sendSingleDestination(
         );
       }
       const rawCaption = dest.instagramCaption !== undefined ? dest.instagramCaption : job.caption;
-      const fullCaption = `${rawCaption}\n\n${job.hashtags.join(' ')}`.trim();
+      const igHashtagBlock = formatHashtagsForCaption(job.hashtags, 20, rawCaption);
+      const fullCaption = igHashtagBlock ? `${rawCaption}\n\n${igHashtagBlock}`.trim() : rawCaption.trim();
       const igFormat = dest.format === 'youtube-shorts' ? 'instagram-reel' : dest.format;
 
       const igRes = await publishToInstagram(conn, {
         platform: igFormat,
         caption: fullCaption,
         mediaItems: resolvedMedia.map((m) => ({ buffer: m.buffer, mimeType: m.mimeType })),
-        baseUrl: baseUrl || job.publicBaseUrl,
+        baseUrl: baseUrl,
         onCreationId: recordInFlight,
       });
 
       const publishedIso = new Date().toISOString();
-      if (supabaseEnabled) {
-        const compRes = await callSupabaseRpc<{ ok?: boolean; error?: string }>(
-          'complete_publish_destination_success',
-          {
-            p_owner_uid: ownerUid,
-            p_workspace_id: job.workspaceId,
-            p_post_id: lockPostId,
-            p_platform: 'instagram',
-            p_lock_token: lockToken,
-            p_platform_post_id: igRes.mediaId,
-            p_result_url: igRes.url,
-            p_published_at: publishedIso,
-          }
-        );
-        const comp = assertSyncOk(compRes);
-        if (!comp?.ok) {
-          throw new Error(comp?.error || 'Publish lock token mismatch on completion.');
-        }
-      } else {
-        devPublishedDirectKeys.set(`${job.workspaceId}:${lockPostId}:instagram`, {
-          platformPostId: igRes.mediaId,
-          resultUrl: igRes.url,
-          publishedAt: publishedIso,
-        });
-      }
-      lockHeld = false;
-
       dest.status = 'published';
       dest.publishedAt = publishedIso;
       dest.platformPostId = igRes.mediaId;
@@ -2745,22 +2464,8 @@ async function sendSingleDestination(
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    const requiresReconciliation = Boolean(recordedInFlightId);
-    if (supabaseEnabled && lockHeld) {
-      await callSupabaseRpc('fail_publish_destination', {
-        p_owner_uid: ownerUid,
-        p_workspace_id: job.workspaceId,
-        p_post_id: lockPostId,
-        p_platform: dest.platform,
-        p_lock_token: lockToken,
-        p_error: msg,
-        p_requires_reconciliation: requiresReconciliation,
-      }).catch(() => {});
-      lockHeld = false;
-    }
     dest.status = 'failed';
     dest.error = msg;
-    dest.needsReconciliation = requiresReconciliation;
 
     await recordHistoryAuthoritative(ownerUid, {
       id: `hist-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
@@ -2777,9 +2482,7 @@ async function sendSingleDestination(
 
     return { ok: false, error: msg };
   } finally {
-    if (!supabaseEnabled) {
-      devActivePublishingKeys.delete(devLockKey);
-    }
+    devActivePublishingKeys.delete(lockKey);
     job.status = computeEffectiveStatus(job);
     const failedMessages = job.destinations
       .filter((d) => d.status === 'failed' && d.error)
@@ -2788,8 +2491,6 @@ async function sendSingleDestination(
     job.updatedAt = new Date().toISOString();
     if (persistJobRecord) {
       await persistScheduledJobAuthoritative(ownerUid, job).catch(() => {});
-    } else if (!supabaseEnabled && !isProductionRuntime()) {
-      saveVaultToDisk();
     }
   }
 }
@@ -3085,13 +2786,31 @@ export function registerSocialIntegrations(app: Express) {
         accountName,
       });
 
+      const returnUrl = `/behind-the-release/accounts?oauth_status=success&platform=youtube&accountName=${encodeURIComponent(
+        accountName
+      )}`;
       return res.send(
-        `<html><body style="background:#09090b;color:#fafafa;font-family:sans-serif;padding:24px;"><p>YouTube connected for ${escapeHtml(accountName)}. Closing window...</p><script>if(window.opener){window.opener.postMessage(${payload},'*');window.close();}</script></body></html>`
+        `<html><body style="background:#09090b;color:#fafafa;font-family:sans-serif;padding:24px;line-height:1.5;"><p>YouTube connected for <strong>${escapeHtml(
+          accountName
+        )}</strong>. Returning to 74 Studio Social Hub...</p><p style="margin-top:16px;"><a href="${escapeHtml(
+          returnUrl
+        )}" style="display:inline-block;padding:10px 16px;background:#f4f4f5;color:#09090b;border-radius:8px;text-decoration:none;font-weight:600;">Return to App</a></p><script>if(window.opener){window.opener.postMessage(${payload},'*');window.close();}else{window.location.replace(${JSON.stringify(
+          returnUrl
+        )});}</script></body></html>`
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'YouTube OAuth failed.';
+      const errUrl = `/behind-the-release/accounts?oauth_status=error&platform=youtube&error=${encodeURIComponent(
+        msg
+      )}`;
       return res.status(500).send(
-        `<html><body><p>${escapeHtml(msg)}</p><script>if(window.opener){window.opener.postMessage({type:'OAUTH_AUTH_ERROR',platform:'youtube',error:${JSON.stringify(msg)}},'*');}</script></body></html>`
+        `<html><body style="background:#09090b;color:#fafafa;font-family:sans-serif;padding:24px;line-height:1.5;"><p>${escapeHtml(
+          msg
+        )}</p><p style="margin-top:16px;"><a href="${escapeHtml(
+          errUrl
+        )}" style="display:inline-block;padding:10px 16px;background:#f4f4f5;color:#09090b;border-radius:8px;text-decoration:none;font-weight:600;">Return to App</a></p><script>if(window.opener){window.opener.postMessage({type:'OAUTH_AUTH_ERROR',platform:'youtube',error:${JSON.stringify(
+          msg
+        )}},'*');}else{window.location.replace(${JSON.stringify(errUrl)});}</script></body></html>`
       );
     }
   };
@@ -3344,17 +3063,31 @@ export function registerSocialIntegrations(app: Express) {
         accountName,
       });
 
+      const returnUrl = `/behind-the-release/accounts?oauth_status=success&platform=instagram&accountName=${encodeURIComponent(
+        accountName
+      )}`;
       return res.send(
-        `<html><body style="background:#09090b;color:#fafafa;font-family:sans-serif;padding:24px;"><p>Instagram connected (${escapeHtml(
+        `<html><body style="background:#09090b;color:#fafafa;font-family:sans-serif;padding:24px;line-height:1.5;"><p>Instagram connected (<strong>${escapeHtml(
           igAccount.username ? `@${igAccount.username}` : accountName
-        )}). Closing window...</p><script>if(window.opener){window.opener.postMessage(${payload},'*');window.close();}</script></body></html>`
+        )}</strong>). Returning to 74 Studio Social Hub...</p><p style="margin-top:16px;"><a href="${escapeHtml(
+          returnUrl
+        )}" style="display:inline-block;padding:10px 16px;background:#f4f4f5;color:#09090b;border-radius:8px;text-decoration:none;font-weight:600;">Return to App</a></p><script>if(window.opener){window.opener.postMessage(${payload},'*');window.close();}else{window.location.replace(${JSON.stringify(
+          returnUrl
+        )});}</script></body></html>`
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Instagram OAuth failed.';
+      const errUrl = `/behind-the-release/accounts?oauth_status=error&platform=instagram&error=${encodeURIComponent(
+        msg
+      )}`;
       return res.status(500).send(
-        `<html><body><p>${escapeHtml(msg)}</p><script>if(window.opener){window.opener.postMessage({type:'OAUTH_AUTH_ERROR',platform:'instagram',error:${JSON.stringify(
+        `<html><body style="background:#09090b;color:#fafafa;font-family:sans-serif;padding:24px;line-height:1.5;"><p>${escapeHtml(
           msg
-        )}},'*');}</script></body></html>`
+        )}</p><p style="margin-top:16px;"><a href="${escapeHtml(
+          errUrl
+        )}" style="display:inline-block;padding:10px 16px;background:#f4f4f5;color:#09090b;border-radius:8px;text-decoration:none;font-weight:600;">Return to App</a></p><script>if(window.opener){window.opener.postMessage({type:'OAUTH_AUTH_ERROR',platform:'instagram',error:${JSON.stringify(
+          msg
+        )}},'*');}else{window.location.replace(${JSON.stringify(errUrl)});}</script></body></html>`
       );
     }
   };
@@ -3387,7 +3120,7 @@ export function registerSocialIntegrations(app: Express) {
     }
   });
 
-  // Immediate Direct Send Endpoint (protected by Supabase publish_idempotency RPC when postId is supplied)
+  // Immediate Direct Send Endpoint (concurrency guarded and recorded to publish_history)
   app.post('/api/publish/now', socialAuthGuard, authAndIntegrationMutationLimiter, async (req: Request, res: Response) => {
     let ownerUid: string;
     try {
@@ -3407,6 +3140,7 @@ export function registerSocialIntegrations(app: Express) {
         title,
         caption,
         hashtags,
+        youtubeTags,
         youtubePrivacyStatus,
         mediaItems,
       } = req.body as {
@@ -3416,6 +3150,7 @@ export function registerSocialIntegrations(app: Express) {
         title: string;
         caption: string;
         hashtags: string[];
+        youtubeTags?: string[];
         youtubePrivacyStatus?: YouTubePrivacyStatus;
         mediaItems: Array<{ filename: string; mimeType: string; base64Data: string }>;
       };
@@ -3424,6 +3159,9 @@ export function registerSocialIntegrations(app: Express) {
         return res.status(400).json({ error: 'workspaceId and platform are required.' });
       }
 
+      const normalizedTags = parseTagInput(
+        youtubeTags && youtubeTags.length > 0 ? youtubeTags : hashtags || []
+      );
       const destPlatform: ConnectedPlatform = platform === 'youtube-shorts' ? 'youtube' : 'instagram';
       const resolvedId = postId ? `job-${postId}` : `pub-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
 
@@ -3438,12 +3176,12 @@ export function registerSocialIntegrations(app: Express) {
           platform,
           title: title || 'Untitled Post',
           caption: caption || '',
-          hashtags: hashtags || [],
+          hashtags: normalizedTags,
           youtubePrivacyStatus,
           scheduledIso: new Date().toISOString(),
         }),
         caption: caption || '',
-        hashtags: hashtags || [],
+        hashtags: normalizedTags,
         youtubePrivacyStatus,
         scheduledIso: new Date().toISOString(),
         timezone: 'Africa/Lagos',
@@ -3664,7 +3402,7 @@ export function registerSocialIntegrations(app: Express) {
             : [body.platform === 'youtube-shorts' ? 'youtube' : 'instagram'],
         destinations,
         caption: body.caption || '',
-        hashtags: body.hashtags || [],
+        hashtags: parseTagInput(body.hashtags || []),
         youtubePrivacyStatus: body.youtubePrivacyStatus || 'public',
         scheduledIso: body.scheduledIso,
         timezone: body.timezone || 'Africa/Lagos',
@@ -3713,6 +3451,7 @@ export function registerSocialIntegrations(app: Express) {
         title: string;
         caption: string;
         hashtags: string[];
+        youtubeTags: string[] | string;
         scheduledIso: string;
         timezone: string;
         platform: SocialFormat;
@@ -3738,10 +3477,13 @@ export function registerSocialIntegrations(app: Express) {
           }
         }
       }
-      if (patch.hashtags !== undefined) {
-        job.hashtags = patch.hashtags;
+      if (patch.hashtags !== undefined || patch.youtubeTags !== undefined) {
+        const normalizedTags = parseTagInput(patch.youtubeTags ?? patch.hashtags ?? []);
+        if (patch.hashtags !== undefined) {
+          job.hashtags = normalizedTags;
+        }
         for (const d of job.destinations) {
-          if (d.platform === 'youtube' && d.status !== 'published') d.youtubeTags = patch.hashtags;
+          if (d.platform === 'youtube' && d.status !== 'published') d.youtubeTags = normalizedTags;
         }
       }
       if (patch.youtubePrivacyStatus !== undefined) {
@@ -3861,7 +3603,7 @@ export function registerSocialIntegrations(app: Express) {
         } else if (target === 'youtube') {
           if (body.youtubeTitle !== undefined) dest.youtubeTitle = body.youtubeTitle;
           if (body.youtubeDescription !== undefined) dest.youtubeDescription = body.youtubeDescription;
-          if (body.youtubeTags !== undefined) dest.youtubeTags = body.youtubeTags;
+          if (body.youtubeTags !== undefined) dest.youtubeTags = parseTagInput(body.youtubeTags);
           if (body.youtubePrivacyStatus) dest.youtubePrivacyStatus = body.youtubePrivacyStatus;
         }
       }

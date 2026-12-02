@@ -12,6 +12,7 @@ import {
   ImagePlus,
   Layers,
   Loader2,
+  Mic,
   Music,
   Plus,
   RefreshCw,
@@ -19,27 +20,37 @@ import {
   Save,
   Search,
   Send,
+  Share2,
   Sparkles,
   Trash2,
   Undo2,
+  Volume2,
+  VolumeX,
   Wand2,
   X,
 } from 'lucide-react';
 import { useStudio } from '../../context/StudioContext';
-import { videoStudioClient } from '../../services/videoStudioClient';
+import { videoStudioClient, type VideoStudioDiagnosticsSnapshot } from '../../services/videoStudioClient';
 import { triggerBlobDownload } from '../../services/carouselRenderer';
 import { blobToBase64, putMediaBlob } from '../../services/idb';
 import { createId } from '../../services/storage';
+import {
+  buildCaptionWithHashtags,
+  canUseNativeShare,
+  shareToAndroidApps,
+} from '../../utils/mobileShare';
 import type { ExportRecord, MediaAsset } from '../../types/studio';
 import type {
   CartoonBackgroundPreset,
   CartoonCharacterId,
   CartoonPropId,
   MotionChartType,
+  NarrationVoiceName,
   SceneTransitionType,
   StickmanAccessory,
   StickmanExpression,
   StickmanHeadShape,
+  VideoAudioCapabilities,
   VideoGenerationProviderStatus,
   VideoProject,
   VideoRenderRecord,
@@ -48,7 +59,13 @@ import type {
   VideoWorkflowStage,
 } from '../../types/videoStudio';
 import { ALL_STICKMAN_ACTIONS } from './StickmanSvg';
+import { BgmLibraryPanel } from './BgmLibraryPanel';
 import { BehindTheReleaseVideoComposition } from './RemotionComposition';
+import { buildRichYouTubeTags, parseTagInput, toHashtag } from '../../utils/youtubeTags';
+import {
+  DEFAULT_BGM_DUCKING_VOLUME,
+  DEFAULT_BGM_VOLUME,
+} from '../../utils/bgmMixer';
 import {
   computeProjectDurationFrames,
   renderVideoProjectToFile,
@@ -56,6 +73,30 @@ import {
   type RawRenderBackup,
   type VideoExportResolution,
 } from './videoRenderer';
+import {
+  getCanonicalSceneTranscript,
+  isClipTranscriptSynced,
+  normalizeNarrationTranscript,
+} from '../../utils/captionTimeline';
+import {
+  DEFAULT_TRANSITION_DURATION_SECONDS,
+  MAX_TRANSITION_DURATION_SECONDS,
+  MIN_TRANSITION_DURATION_SECONDS,
+  TRANSITION_OPTIONS,
+  clampTransitionDurationSeconds,
+  countOversizedSceneGaps,
+  fitScenesToNarrationDuration,
+  normalizeTransitionUiChoice,
+  tightenProjectSceneGaps,
+} from '../../utils/sceneTransitions';
+
+const NARRATION_VOICES: Array<{ id: NarrationVoiceName; label: string }> = [
+  { id: 'Kore', label: 'Kore (Clear Educator)' },
+  { id: 'Puck', label: 'Puck (Upbeat Creator)' },
+  { id: 'Charon', label: 'Charon (Deep Editorial)' },
+  { id: 'Fenrir', label: 'Fenrir (Bold & Direct)' },
+  { id: 'Zephyr', label: 'Zephyr (Warm Conversational)' },
+];
 
 const WORKFLOW_STAGES: Array<{ id: VideoWorkflowStage; label: string }> = [
   { id: 'script', label: '1. Script' },
@@ -121,6 +162,8 @@ export const VideoStudioView: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [projects, setProjects] = useState<VideoProject[]>([]);
   const [providers, setProviders] = useState<VideoGenerationProviderStatus[]>([]);
+  const [audioCapabilities, setAudioCapabilities] = useState<VideoAudioCapabilities | null>(null);
+  const [mediaProcessing, setMediaProcessing] = useState<VideoStudioDiagnosticsSnapshot['mediaProcessing']>(undefined);
   const [searchQuery, setSearchQuery] = useState('');
   const [styleFilter, setStyleFilter] = useState<VideoStyle | 'all'>('all');
   const [confirmDeleteProj, setConfirmDeleteProj] = useState<VideoProject | null>(null);
@@ -132,6 +175,7 @@ export const VideoStudioView: React.FC = () => {
   const [style, setStyle] = useState<VideoStyle>('hybrid');
   const [targetDuration, setTargetDuration] = useState(75);
   const [destination, setDestination] = useState<VideoProject['destination']>('both');
+  const [voiceName, setVoiceName] = useState<NarrationVoiceName>('Kore');
   const [notes, setNotes] = useState('');
   const [generating, setGenerating] = useState(false);
 
@@ -141,6 +185,7 @@ export const VideoStudioView: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [regenInstruction, setRegenInstruction] = useState('');
   const [regenLoading, setRegenLoading] = useState(false);
+  const [audioGenerating, setAudioGenerating] = useState(false);
 
   // Render & Export state
   const [exportResolution, setExportResolution] = useState<VideoExportResolution>('1080x1920');
@@ -161,17 +206,22 @@ export const VideoStudioView: React.FC = () => {
   const [cloudUploadError, setCloudUploadError] = useState<string | null>(null);
   const [cloudBackupSaved, setCloudBackupSaved] = useState(false);
   const [uploadingCloud, setUploadingCloud] = useState(false);
+  const [sharingVideo, setSharingVideo] = useState(false);
   const abortControllerRef = useRef<AbortController | null>(null);
 
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [projList, provList] = await Promise.all([
+      const [projList, diagSnap] = await Promise.all([
         videoStudioClient.listProjects(),
-        videoStudioClient.listProviders(),
+        videoStudioClient.listProvidersWithDiagnostics(),
       ]);
       setProjects(projList);
-      setProviders(provList);
+      setProviders(diagSnap.providers);
+      if (diagSnap.audioCapabilities) {
+        setAudioCapabilities(diagSnap.audioCapabilities);
+      }
+      setMediaProcessing(diagSnap.mediaProcessing);
     } catch (err) {
       notify('error', 'Failed to load Video Studio', err instanceof Error ? err.message : '');
     } finally {
@@ -239,6 +289,8 @@ export const VideoStudioView: React.FC = () => {
         style,
         targetDurationSeconds: targetDuration,
         destination,
+        voiceName,
+        autoGenerateAudio: true,
         notes: notes.trim() || undefined,
       });
       setProjects((prev) => [result.project, ...prev]);
@@ -247,10 +299,15 @@ export const VideoStudioView: React.FC = () => {
       setShowCreator(false);
       setTopic('');
       setNotes('');
+      const audioSummary = result.audioReport
+        ? result.audioReport.narrationStatus === 'ready'
+          ? ` Voiceover (${voiceName}) & scene SFX attached.`
+          : ` Scene SFX attached; voiceover unavailable (${result.audioReport.narrationNote}).`
+        : '';
       notify(
         result.usedFallbackTemplate ? 'info' : 'success',
         'Educational Video Blueprint Created',
-        `${result.project.scenes.length} scenes (${result.project.targetDurationSeconds}s) ready for review.`
+        `${result.project.scenes.length} scenes (${result.project.targetDurationSeconds}s) ready.${audioSummary}`
       );
     } catch (err) {
       notify('error', 'Script generation failed', err instanceof Error ? err.message : '');
@@ -308,12 +365,34 @@ export const VideoStudioView: React.FC = () => {
     }
   };
 
+  const buildFullNarration = (scenes: VideoScene[]) =>
+    scenes
+      .map((s) => getCanonicalSceneTranscript(s))
+      .filter(Boolean)
+      .join(' ');
+
   const updateActiveScene = (patch: Partial<VideoScene>) => {
     if (!activeScene) return;
-    mutateProjectWithUndo((proj) => ({
-      ...proj,
-      scenes: proj.scenes.map((s) => (s.id === activeScene.id ? { ...s, ...patch } : s)),
-    }));
+    mutateProjectWithUndo((proj) => {
+      const nextScenes = proj.scenes.map((s) => {
+        if (s.id !== activeScene.id) return s;
+        const merged = { ...s, ...patch };
+        if (patch.narrationText !== undefined && patch.subtitleText === undefined) {
+          merged.subtitleText = patch.narrationText;
+        } else if (patch.subtitleText !== undefined && patch.narrationText === undefined) {
+          merged.narrationText = patch.subtitleText;
+        }
+        return merged;
+      });
+      return {
+        ...proj,
+        scenes: nextScenes,
+        script: {
+          ...proj.script,
+          fullNarration: buildFullNarration(nextScenes) || proj.script.fullNarration,
+        },
+      };
+    });
   };
 
   const handleMoveScene = (idx: number, dir: -1 | 1) => {
@@ -324,7 +403,15 @@ export const VideoStudioView: React.FC = () => {
       const arr = [...proj.scenes];
       const [moved] = arr.splice(idx, 1);
       arr.splice(targetIdx, 0, moved);
-      return { ...proj, scenes: arr.map((s, i) => ({ ...s, orderIndex: i })) };
+      const reordered = arr.map((s, i) => ({ ...s, orderIndex: i }));
+      return {
+        ...proj,
+        scenes: reordered,
+        script: {
+          ...proj.script,
+          fullNarration: buildFullNarration(reordered) || proj.script.fullNarration,
+        },
+      };
     });
   };
 
@@ -337,10 +424,23 @@ export const VideoStudioView: React.FC = () => {
         scene: activeScene,
         instruction: regenInstruction.trim() || undefined,
       });
-      mutateProjectWithUndo((proj) => ({
-        ...proj,
-        scenes: proj.scenes.map((s) => (s.id === activeScene.id ? res.scene : s)),
-      }));
+      const canonicalTranscript = res.scene.narrationText || res.scene.subtitleText || '';
+      const normalizedScene: VideoScene = {
+        ...res.scene,
+        narrationText: canonicalTranscript,
+        subtitleText: canonicalTranscript,
+      };
+      mutateProjectWithUndo((proj) => {
+        const nextScenes = proj.scenes.map((s) => (s.id === activeScene.id ? normalizedScene : s));
+        return {
+          ...proj,
+          scenes: nextScenes,
+          script: {
+            ...proj.script,
+            fullNarration: buildFullNarration(nextScenes) || proj.script.fullNarration,
+          },
+        };
+      });
       setRegenInstruction('');
       notify('success', 'Scene refreshed');
     } catch (err) {
@@ -350,6 +450,60 @@ export const VideoStudioView: React.FC = () => {
     }
   };
 
+  const handleGenerateProjectAudio = async (
+    mode: 'all' | 'narration' | 'sfx',
+    sceneId?: string
+  ) => {
+    if (!activeProject || audioGenerating) return;
+    setAudioGenerating(true);
+    try {
+      // Save current edits first so server generates TTS against latest narrationText & scene timings
+      await videoStudioClient.updateProject(activeProject.id, activeProject);
+      const res = await videoStudioClient.generateProjectAudio(activeProject.id, {
+        mode,
+        sceneId,
+        voiceName: activeProject.audio.narrationVoice || voiceName,
+      });
+      setProjects((prev) => prev.map((p) => (p.id === res.project.id ? res.project : p)));
+      if (res.capabilities) {
+        setAudioCapabilities(res.capabilities);
+      }
+      if (mode === 'sfx') {
+        notify('success', 'Scene SFX Refreshed', res.audioReport.sfxNote);
+      } else if (res.audioReport.narrationStatus === 'ready') {
+        notify('success', 'Voiceover & Audio Updated', res.audioReport.narrationNote);
+      } else {
+        notify('warning', 'Voiceover Unavailable', res.audioReport.narrationNote);
+      }
+    } catch (err) {
+      notify('error', 'Audio generation failed', err instanceof Error ? err.message : '');
+    } finally {
+      setAudioGenerating(false);
+    }
+  };
+
+  const measureBrowserAudioDuration = (dataUrl: string): Promise<number | undefined> =>
+    new Promise((resolve) => {
+      const audioEl = new Audio();
+      let settled = false;
+      const done = (dur?: number) => {
+        if (settled) return;
+        settled = true;
+        audioEl.src = '';
+        resolve(dur && Number.isFinite(dur) && dur > 0 ? Number(dur.toFixed(2)) : undefined);
+      };
+      const timer = setTimeout(() => done(undefined), 2500);
+      audioEl.onloadedmetadata = () => {
+        clearTimeout(timer);
+        done(audioEl.duration);
+      };
+      audioEl.onerror = () => {
+        clearTimeout(timer);
+        done(undefined);
+      };
+      audioEl.src = dataUrl;
+    });
+
   const handleAudioUpload = (kind: 'narration' | 'bgm', file?: File | null) => {
     if (!file) return;
     if (file.size > 12 * 1024 * 1024) {
@@ -357,15 +511,44 @@ export const VideoStudioView: React.FC = () => {
       return;
     }
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.onload = async () => {
       if (typeof reader.result === 'string') {
-        mutateProjectWithUndo((proj) => ({
-          ...proj,
-          audio:
-            kind === 'narration'
-              ? { ...proj.audio, narrationName: file.name, narrationDataUrl: reader.result as string }
-              : { ...proj.audio, bgmName: file.name, bgmDataUrl: reader.result as string },
-        }));
+        const dataUrl = reader.result;
+        const measuredDuration =
+          kind === 'narration' ? await measureBrowserAudioDuration(dataUrl) : undefined;
+        mutateProjectWithUndo((proj) => {
+          if (kind === 'narration') {
+            const withNarration: VideoProject = {
+              ...proj,
+              audio: {
+                ...proj.audio,
+                narrationName: file.name,
+                narrationDataUrl: dataUrl,
+                narrationDurationSeconds: measuredDuration,
+                narrationSource: 'manual-upload',
+                narrationStatus: 'ready',
+                narrationStatusNote: `Manual audio uploaded (${file.name}${measuredDuration ? ` · ${measuredDuration}s` : ''}). Scene timings fitted automatically.`,
+                narrationMuted: false,
+                sceneNarrationClips: undefined,
+              },
+            };
+            return measuredDuration
+              ? fitScenesToNarrationDuration(withNarration, measuredDuration)
+              : withNarration;
+          }
+          return {
+            ...proj,
+            audio: {
+              ...proj.audio,
+              bgmName: file.name,
+              bgmDataUrl: dataUrl,
+              bgmSource: 'manual-upload',
+              bgmStatus: 'ready',
+              bgmStatusNote: `Manual background music uploaded (${file.name}).`,
+              bgmMuted: false,
+            },
+          };
+        });
       }
     };
     reader.readAsDataURL(file);
@@ -536,6 +719,7 @@ export const VideoStudioView: React.FC = () => {
     try {
       const mp4Blob = await transcodeToVerifiedMp4({
         rawBlob: pendingRawRender.blob,
+        audioWavBlob: pendingRawRender.audioWavBlob,
         width: pendingRawRender.width,
         height: pendingRawRender.height,
         fps: pendingRawRender.fps,
@@ -637,19 +821,72 @@ export const VideoStudioView: React.FC = () => {
     if (!activeProject || !lastRenderedBlob) return;
     const savedAsset = await handleSaveExportToLibrary();
     if (!savedAsset) return;
+    const composerPlatform =
+      activeProject.destination === 'youtube-shorts'
+        ? 'youtube-shorts'
+        : activeProject.destination === 'both'
+          ? 'both-video'
+          : 'instagram-reel';
+    const richTags = buildRichYouTubeTags({
+      title: activeProject.title,
+      topic: activeProject.topic,
+      caption: activeProject.script.suggestedCaption,
+      existingTags: activeProject.script.hashtags,
+      platform: composerPlatform,
+      minCount: 15,
+      targetCount: 18,
+      asHashtags: true,
+    });
     openPostComposerWithDraft({
       title: activeProject.title,
-      platform:
-        activeProject.destination === 'youtube-shorts'
-          ? 'youtube-shorts'
-          : activeProject.destination === 'both'
-            ? 'both-video'
-            : 'instagram-reel',
+      platform: composerPlatform,
       caption: activeProject.script.suggestedCaption,
-      hashtags: activeProject.script.hashtags,
+      hashtags: richTags,
       mediaAssetIds: [savedAsset.id],
       sourceProjectId: activeProject.id,
     });
+  };
+
+  const handleShareVideoOnPhone = async () => {
+    if (!activeProject || !lastRenderedBlob) return;
+    setSharingVideo(true);
+    try {
+      const safeTitle = activeProject.title.replace(/[^a-z0-9-_]+/gi, '_') || 'studio-video';
+      const mimeType = lastRenderedBlob.format === 'mp4' ? 'video/mp4' : 'video/webm';
+      const file = new File([lastRenderedBlob.blob], `${safeTitle}.${lastRenderedBlob.format}`, {
+        type: mimeType,
+      });
+      const richTags = buildRichYouTubeTags({
+        title: activeProject.title,
+        topic: activeProject.topic,
+        caption: activeProject.script.suggestedCaption,
+        existingTags: activeProject.script.hashtags,
+        platform:
+          activeProject.destination === 'youtube-shorts' ? 'youtube-shorts' : 'instagram-reel',
+        minCount: 15,
+        targetCount: 18,
+        asHashtags: true,
+      });
+      const shareText = buildCaptionWithHashtags(activeProject.script.suggestedCaption, richTags);
+      const res = await shareToAndroidApps({
+        title: activeProject.title,
+        text: shareText,
+        files: [file],
+      });
+      if (res.method === 'files') {
+        notify(
+          'success',
+          'Opened Android Share sheet',
+          res.copiedText ? 'Caption & hashtags copied to clipboard too.' : undefined
+        );
+      } else if (res.method === 'clipboard') {
+        notify('success', 'Copied caption & hashtags', 'Video download is ready above.');
+      }
+    } catch (err) {
+      notify('error', 'Share failed', err instanceof Error ? err.message : '');
+    } finally {
+      setSharingVideo(false);
+    }
   };
 
   const totalSceneDuration = useMemo(
@@ -659,6 +896,44 @@ export const VideoStudioView: React.FC = () => {
         : 0,
     [activeProject]
   );
+
+  const oversizedGapCount = useMemo(
+    () => (activeProject ? countOversizedSceneGaps(activeProject) : 0),
+    [activeProject]
+  );
+
+  const handleApplyTransitionToAll = (
+    transition: 'cut' | 'fade' | 'crossfade' | 'dissolve' | 'slide',
+    durationSeconds: number
+  ) => {
+    if (!activeProject) return;
+    const safeDuration =
+      transition === 'cut' ? 0 : clampTransitionDurationSeconds(durationSeconds);
+    mutateProjectWithUndo((proj) => ({
+      ...proj,
+      scenes: proj.scenes.map((s) => ({
+        ...s,
+        motion: {
+          ...s.motion,
+          transition,
+          transitionDurationSeconds:
+            transition === 'cut' ? s.motion.transitionDurationSeconds : safeDuration,
+        },
+      })),
+    }));
+    const label = TRANSITION_OPTIONS.find((opt) => opt.id === transition)?.label || transition;
+    notify(
+      'success',
+      'Transition applied to all scenes',
+      transition === 'cut' ? `${label} (instant)` : `${label} (${safeDuration}s)`
+    );
+  };
+
+  const handleTightenSilentGaps = () => {
+    if (!activeProject) return;
+    mutateProjectWithUndo((proj) => tightenProjectSceneGaps(proj));
+    notify('success', 'Scene gaps removed', 'Scene timings tightened to match spoken narration.');
+  };
 
   // LIBRARY / CREATOR LANDING VIEW
   if (!activeProject) {
@@ -724,7 +999,7 @@ export const VideoStudioView: React.FC = () => {
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs text-zinc-400 mb-1.5">
                     Target Length (60–90s)
@@ -750,6 +1025,20 @@ export const VideoStudioView: React.FC = () => {
                     <option value="both">Reels + Shorts (9:16)</option>
                     <option value="instagram-reels">Instagram Reels</option>
                     <option value="youtube-shorts">YouTube Shorts</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs text-zinc-400 mb-1.5">Auto Voiceover</label>
+                  <select
+                    value={voiceName}
+                    onChange={(e) => setVoiceName(e.target.value as NarrationVoiceName)}
+                    className="w-full px-3 py-2 rounded-lg bg-[#09090b] border border-zinc-800 text-xs text-zinc-100"
+                  >
+                    {NARRATION_VOICES.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.label}
+                      </option>
+                    ))}
                   </select>
                 </div>
               </div>
@@ -1047,12 +1336,31 @@ export const VideoStudioView: React.FC = () => {
               <textarea
                 rows={2}
                 value={activeProject.script.hook}
-                onChange={(e) =>
-                  mutateProjectWithUndo((p) => ({
-                    ...p,
-                    script: { ...p.script, hook: e.target.value },
-                  }))
-                }
+                onChange={(e) => {
+                  const nextHook = e.target.value;
+                  mutateProjectWithUndo((p) => {
+                    const shouldMirrorScene0 =
+                      p.scenes.length > 0 &&
+                      normalizeNarrationTranscript(p.scenes[0].narrationText) ===
+                        normalizeNarrationTranscript(p.script.hook);
+                    const nextScenes = shouldMirrorScene0
+                      ? p.scenes.map((s, idx) =>
+                          idx === 0
+                            ? { ...s, narrationText: nextHook, subtitleText: nextHook }
+                            : s
+                        )
+                      : p.scenes;
+                    return {
+                      ...p,
+                      scenes: nextScenes,
+                      script: {
+                        ...p.script,
+                        hook: nextHook,
+                        fullNarration: buildFullNarration(nextScenes) || p.script.fullNarration,
+                      },
+                    };
+                  });
+                }}
                 className="w-full px-3 py-2 rounded-lg bg-[#09090b] border border-zinc-800 text-sm text-zinc-100"
               />
             </div>
@@ -1075,12 +1383,32 @@ export const VideoStudioView: React.FC = () => {
               <textarea
                 rows={2}
                 value={activeProject.script.closingCta}
-                onChange={(e) =>
-                  mutateProjectWithUndo((p) => ({
-                    ...p,
-                    script: { ...p.script, closingCta: e.target.value },
-                  }))
-                }
+                onChange={(e) => {
+                  const nextCta = e.target.value;
+                  mutateProjectWithUndo((p) => {
+                    const lastIdx = p.scenes.length - 1;
+                    const shouldMirrorLast =
+                      lastIdx >= 0 &&
+                      normalizeNarrationTranscript(p.scenes[lastIdx].narrationText) ===
+                        normalizeNarrationTranscript(p.script.closingCta);
+                    const nextScenes = shouldMirrorLast
+                      ? p.scenes.map((s, idx) =>
+                          idx === lastIdx
+                            ? { ...s, narrationText: nextCta, subtitleText: nextCta }
+                            : s
+                        )
+                      : p.scenes;
+                    return {
+                      ...p,
+                      scenes: nextScenes,
+                      script: {
+                        ...p.script,
+                        closingCta: nextCta,
+                        fullNarration: buildFullNarration(nextScenes) || p.script.fullNarration,
+                      },
+                    };
+                  });
+                }}
                 className="w-full px-3 py-2 rounded-lg bg-[#09090b] border border-zinc-800 text-sm text-zinc-100"
               />
             </div>
@@ -1096,6 +1424,64 @@ export const VideoStudioView: React.FC = () => {
                   }))
                 }
                 className="w-full px-3 py-2 rounded-lg bg-[#09090b] border border-zinc-800 text-xs text-zinc-100"
+              />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                <label className="block text-xs text-zinc-400">
+                  YouTube Tags &amp; Hashtags
+                </label>
+                <div className="flex items-center gap-2">
+                  <span
+                    className={`text-[11px] font-mono tabular-nums ${
+                      (activeProject.script.hashtags || []).length <= 12
+                        ? 'text-amber-300'
+                        : 'text-emerald-300'
+                    }`}
+                  >
+                    {(activeProject.script.hashtags || []).length} tags
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      mutateProjectWithUndo((p) => ({
+                        ...p,
+                        script: {
+                          ...p.script,
+                          hashtags: buildRichYouTubeTags({
+                            title: p.title,
+                            topic: p.topic,
+                            caption: p.script.suggestedCaption,
+                            existingTags: p.script.hashtags,
+                            platform: p.destination === 'youtube-shorts' ? 'youtube-shorts' : 'instagram-reel',
+                            minCount: 15,
+                            targetCount: 18,
+                            asHashtags: true,
+                          }),
+                        },
+                      }))
+                    }
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-zinc-700 bg-[#09090b] hover:border-amber-500/60 text-[11px] text-amber-300 font-medium"
+                  >
+                    <Sparkles className="w-3 h-3" />
+                    <span>Generate 15+ Tags</span>
+                  </button>
+                </div>
+              </div>
+              <textarea
+                rows={2}
+                value={(activeProject.script.hashtags || []).join(' ')}
+                onChange={(e) => {
+                  const nextTags = parseTagInput(e.target.value)
+                    .map((t) => toHashtag(t) || t)
+                    .filter(Boolean);
+                  mutateProjectWithUndo((p) => ({
+                    ...p,
+                    script: { ...p.script, hashtags: nextTags },
+                  }));
+                }}
+                placeholder="Space or comma-separated tags (15+ recommended for YouTube Shorts)..."
+                className="w-full px-3 py-2 rounded-lg bg-[#09090b] border border-zinc-800 text-xs font-mono text-zinc-200"
               />
             </div>
           </div>
@@ -1139,51 +1525,101 @@ export const VideoStudioView: React.FC = () => {
       {activeProject.workflowStage === 'storyboard' && activeScene && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
           {/* Scene Rail */}
-          <div className="lg:col-span-5 space-y-2 max-h-[640px] overflow-y-auto pr-1">
-            {activeProject.scenes.map((sc, idx) => (
-              <div
-                key={sc.id}
-                onClick={() => setSelectedSceneId(sc.id)}
-                className={`p-3.5 rounded-xl border cursor-pointer transition-colors ${
-                  sc.id === activeScene.id
-                    ? 'bg-[#18181f] border-zinc-400'
-                    : 'bg-[#121216] border-zinc-800 hover:border-zinc-700'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-zinc-100 truncate">
-                    {idx + 1}. {sc.title}
-                  </span>
-                  <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
-                    <span className="text-[11px] font-mono tabular-nums text-zinc-400 mr-1">
-                      {sc.durationSeconds}s
+          <div className="lg:col-span-5 space-y-2 max-h-[680px] overflow-y-auto pr-1">
+            {oversizedGapCount > 0 && (
+              <div className="p-3 rounded-xl border border-amber-500/40 bg-amber-500/10 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] text-amber-200 leading-snug">
+                  {oversizedGapCount} scene{oversizedGapCount > 1 ? 's have' : ' has'} trailing silent pauses (&gt;1.25s) after voiceover.
+                </span>
+                <button
+                  type="button"
+                  onClick={handleTightenSilentGaps}
+                  className="px-2.5 py-1.5 rounded-md bg-amber-500 text-zinc-950 text-[11px] font-semibold hover:bg-amber-400 whitespace-nowrap"
+                >
+                  Remove Silent Gaps
+                </button>
+              </div>
+            )}
+
+            {activeProject.scenes.map((sc, idx) => {
+              const uiChoice = normalizeTransitionUiChoice(sc.motion?.transition);
+              const transOpt = TRANSITION_OPTIONS.find((o) => o.id === uiChoice);
+              const transDur =
+                uiChoice === 'cut'
+                  ? 0
+                  : clampTransitionDurationSeconds(sc.motion?.transitionDurationSeconds);
+              const sceneClip = activeProject.audio.sceneNarrationClips?.find(
+                (c) => c.sceneId === sc.id
+              );
+              const hasGap =
+                !!sceneClip &&
+                sceneClip.audioDurationSeconds > 0 &&
+                sc.durationSeconds - sceneClip.audioDurationSeconds > 1.25;
+
+              return (
+                <div
+                  key={sc.id}
+                  onClick={() => setSelectedSceneId(sc.id)}
+                  className={`p-3.5 rounded-xl border cursor-pointer transition-colors ${
+                    sc.id === activeScene.id
+                      ? 'bg-[#18181f] border-zinc-400'
+                      : 'bg-[#121216] border-zinc-800 hover:border-zinc-700'
+                  }`}
+                >
+                  {idx > 0 && (
+                    <div className="mb-1.5 flex items-center justify-between text-[10px] font-mono text-zinc-400 border-b border-zinc-800/70 pb-1">
+                      <span>
+                        ↳ Transition:{' '}
+                        <strong className="text-zinc-200">
+                          {uiChoice === 'cut'
+                            ? 'Cut (Instant)'
+                            : `${transOpt?.label || uiChoice} · ${transDur}s`}
+                        </strong>
+                      </span>
+                      {hasGap && (
+                        <span className="text-amber-300">
+                          +{Number((sc.durationSeconds - sceneClip!.audioDurationSeconds).toFixed(1))}s pause
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-zinc-100 truncate">
+                      {idx + 1}. {sc.title}
                     </span>
-                    <button
-                      type="button"
-                      disabled={idx === 0}
-                      onClick={() => handleMoveScene(idx, -1)}
-                      className="p-1 text-zinc-400 hover:text-white disabled:opacity-30"
-                      aria-label="Move scene up"
-                    >
-                      <ArrowUp className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      disabled={idx === activeProject.scenes.length - 1}
-                      onClick={() => handleMoveScene(idx, 1)}
-                      className="p-1 text-zinc-400 hover:text-white disabled:opacity-30"
-                      aria-label="Move scene down"
-                    >
-                      <ArrowDown className="w-3.5 h-3.5" />
-                    </button>
+                    <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+                      <span className="text-[11px] font-mono tabular-nums text-zinc-400 mr-1">
+                        {sceneClip && sceneClip.audioDurationSeconds > 0
+                          ? `${sceneClip.audioDurationSeconds}s / ${sc.durationSeconds}s`
+                          : `${sc.durationSeconds}s`}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={idx === 0}
+                        onClick={() => handleMoveScene(idx, -1)}
+                        className="p-1.5 text-zinc-400 hover:text-white disabled:opacity-30"
+                        aria-label="Move scene up"
+                      >
+                        <ArrowUp className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idx === activeProject.scenes.length - 1}
+                        onClick={() => handleMoveScene(idx, 1)}
+                        className="p-1.5 text-zinc-400 hover:text-white disabled:opacity-30"
+                        aria-label="Move scene down"
+                      >
+                        <ArrowDown className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                  <p className="text-xs text-zinc-400 mt-1 line-clamp-2">{sc.narrationText}</p>
+                  <div className="text-[11px] text-zinc-500 mt-1.5">
+                    {sc.style} · {sc.stickman.action} · {sc.motion.chartType}
                   </div>
                 </div>
-                <p className="text-xs text-zinc-400 mt-1 line-clamp-2">{sc.narrationText}</p>
-                <div className="text-[11px] text-zinc-500 mt-1.5">
-                  {sc.style} · {sc.stickman.action} · {sc.motion.chartType}
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
 
           {/* Selected Scene Editor */}
@@ -1213,13 +1649,13 @@ export const VideoStudioView: React.FC = () => {
                 <label className="block text-xs text-zinc-400 mb-1">Duration (sec)</label>
                 <input
                   type="number"
-                  min={3}
-                  max={20}
+                  min={1.5}
+                  max={25}
                   step={0.5}
                   value={activeScene.durationSeconds}
                   onChange={(e) =>
                     updateActiveScene({
-                      durationSeconds: Math.max(3, Math.min(20, Number(e.target.value) || 7)),
+                      durationSeconds: Math.max(1.5, Math.min(25, Number(e.target.value) || 4)),
                     })
                   }
                   className="w-full px-3 py-2 rounded-lg bg-[#09090b] border border-zinc-800 text-xs text-zinc-100 font-mono tabular-nums"
@@ -1240,6 +1676,27 @@ export const VideoStudioView: React.FC = () => {
                 }
                 className="w-full px-3 py-2 rounded-lg bg-[#09090b] border border-zinc-800 text-sm text-zinc-100"
               />
+              {(() => {
+                const clip = activeProject.audio.sceneNarrationClips?.find(
+                  (c) => c.sceneId === activeScene.id
+                );
+                if (!clip || isClipTranscriptSynced(activeScene, clip)) return null;
+                return (
+                  <div className="mt-2 p-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-200">
+                    <span>
+                      Scene script changed since voiceover was recorded. Regenerate audio for this scene to keep voice and captions matched.
+                    </span>
+                    <button
+                      type="button"
+                      disabled={audioGenerating}
+                      onClick={() => handleGenerateProjectAudio('narration', activeScene.id)}
+                      className="px-2.5 py-1 rounded bg-amber-500 text-zinc-950 font-semibold hover:bg-amber-400 disabled:opacity-50 whitespace-nowrap"
+                    >
+                      {audioGenerating ? 'Syncing…' : 'Regen Scene Audio'}
+                    </button>
+                  </div>
+                );
+              })()}
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1283,6 +1740,143 @@ export const VideoStudioView: React.FC = () => {
                 </select>
               </div>
             </div>
+
+            {/* Scene Transition Controls (Mobile-friendly) */}
+            {(() => {
+              const activeSceneIdx = activeProject.scenes.findIndex((s) => s.id === activeScene.id);
+              const currentUiTransition = normalizeTransitionUiChoice(activeScene.motion?.transition);
+              const currentDuration = clampTransitionDurationSeconds(
+                activeScene.motion?.transitionDurationSeconds
+              );
+              const durationPresets = [0.1, 0.2, 0.3, 0.5, 0.8];
+
+              return (
+                <div className="p-3.5 rounded-xl bg-[#09090b] border border-zinc-800 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-semibold text-zinc-100">
+                        {activeSceneIdx > 0
+                          ? `Transition from Scene ${activeSceneIdx} → Scene ${activeSceneIdx + 1}`
+                          : 'Scene Transition Settings'}
+                      </div>
+                      <p className="text-[11px] text-zinc-400 mt-0.5">
+                        {activeSceneIdx === 0
+                          ? 'Scene 1 starts immediately at 0.0s with zero blank frames. Cut is an instant 0.0s switch; optical transitions take only 0.1s–0.8s.'
+                          : 'Snappy overlapping transitions keep narration flowing with zero silent gaps or black screens.'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleApplyTransitionToAll(currentUiTransition, currentDuration)}
+                      className="min-h-[36px] px-3 py-1.5 rounded-lg border border-zinc-700 bg-[#121216] hover:border-zinc-500 text-[11px] font-semibold text-zinc-100 whitespace-nowrap"
+                    >
+                      Apply to All Scenes
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                    {TRANSITION_OPTIONS.map((opt) => {
+                      const selected = currentUiTransition === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() =>
+                            updateActiveScene({
+                              motion: {
+                                ...activeScene.motion,
+                                transition: opt.id,
+                                transitionDurationSeconds:
+                                  opt.id === 'cut'
+                                    ? activeScene.motion.transitionDurationSeconds
+                                    : clampTransitionDurationSeconds(
+                                        activeScene.motion.transitionDurationSeconds ??
+                                          DEFAULT_TRANSITION_DURATION_SECONDS
+                                      ),
+                              },
+                            })
+                          }
+                          className={`min-h-[44px] px-2.5 py-2 rounded-lg border text-left transition-colors ${
+                            selected
+                              ? 'bg-zinc-100 text-zinc-950 border-zinc-100'
+                              : 'bg-[#121216] text-zinc-200 border-zinc-800 hover:border-zinc-600'
+                          }`}
+                        >
+                          <div className="text-xs font-semibold leading-tight">{opt.label}</div>
+                          <div
+                            className={`text-[10px] mt-0.5 leading-tight ${
+                              selected ? 'text-zinc-700' : 'text-zinc-400'
+                            }`}
+                          >
+                            {opt.id === 'cut' ? '0.0s instant' : opt.description}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {currentUiTransition === 'cut' ? (
+                    <div className="flex items-center justify-between text-[11px] text-zinc-400 pt-1">
+                      <span>Transition Duration</span>
+                      <span className="font-mono text-zinc-200">0.0s (Instant Cut — zero gap)</span>
+                    </div>
+                  ) : (
+                    <div className="space-y-2 pt-1">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="text-zinc-400">
+                          Transition Duration (0.1s – 0.8s · Cut = 0.0s instant)
+                        </span>
+                        <span className="font-mono tabular-nums font-semibold text-amber-300">
+                          {currentDuration.toFixed(1)}s
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={MIN_TRANSITION_DURATION_SECONDS}
+                        max={MAX_TRANSITION_DURATION_SECONDS}
+                        step={0.1}
+                        value={currentDuration}
+                        onChange={(e) =>
+                          updateActiveScene({
+                            motion: {
+                              ...activeScene.motion,
+                              transitionDurationSeconds: clampTransitionDurationSeconds(
+                                Number(e.target.value)
+                              ),
+                            },
+                          })
+                        }
+                        aria-label="Transition duration seconds"
+                        className="w-full h-2 accent-amber-400 cursor-pointer"
+                      />
+                      <div className="flex flex-wrap gap-1.5">
+                        {durationPresets.map((preset) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() =>
+                              updateActiveScene({
+                                motion: {
+                                  ...activeScene.motion,
+                                  transitionDurationSeconds: preset,
+                                },
+                              })
+                            }
+                            className={`min-h-[34px] px-2.5 py-1 rounded-md border text-[11px] font-mono tabular-nums ${
+                              Math.abs(currentDuration - preset) < 0.05
+                                ? 'bg-amber-500 text-zinc-950 border-amber-500 font-semibold'
+                                : 'bg-[#121216] text-zinc-300 border-zinc-800 hover:border-zinc-600'
+                            }`}
+                          >
+                            {preset.toFixed(1)}s
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             {/* Single-Scene AI Regeneration */}
             <div className="pt-3 border-t border-zinc-800 space-y-2">
@@ -1583,39 +2177,232 @@ export const VideoStudioView: React.FC = () => {
               </div>
             </div>
 
-            <div>
-              <label className="block text-xs text-zinc-400 mb-1">Custom Image / Screenshot</label>
-              <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-zinc-700 text-xs text-zinc-200 cursor-pointer hover:border-zinc-500">
-                <ImagePlus className="w-3.5 h-3.5" />
-                <span>Upload Scene Image</span>
-                <input
-                  type="file"
-                  accept="image/*"
-                  className="hidden"
-                  onChange={(e) => handleSceneImageUpload(e.target.files?.[0])}
-                />
-              </label>
+            <div className="space-y-2.5">
+              <label className="block text-xs text-zinc-400">Custom Image / Screenshot</label>
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-zinc-700 text-xs text-zinc-200 cursor-pointer hover:border-zinc-500">
+                  <ImagePlus className="w-3.5 h-3.5" />
+                  <span>
+                    {activeScene.customOverlayAssetUrl || activeScene.cartoon.customImageUrl
+                      ? 'Replace Scene Image'
+                      : 'Upload Scene Image'}
+                  </span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => handleSceneImageUpload(e.target.files?.[0])}
+                  />
+                </label>
+                {(activeScene.customOverlayAssetUrl || activeScene.cartoon.customImageUrl) && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateActiveScene({
+                        customOverlayAssetUrl: undefined,
+                        cartoon: { ...activeScene.cartoon, customImageUrl: undefined },
+                      })
+                    }
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-zinc-700 text-xs text-red-300 hover:border-red-500/60"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    <span>Remove</span>
+                  </button>
+                )}
+              </div>
+              {(activeScene.customOverlayAssetUrl || activeScene.cartoon.customImageUrl) && (
+                <div className="p-2.5 rounded-lg bg-[#09090b] border border-zinc-800 flex items-center gap-3">
+                  <img
+                    src={activeScene.customOverlayAssetUrl || activeScene.cartoon.customImageUrl}
+                    alt="Scene asset preview"
+                    className="w-12 h-12 rounded object-cover border border-amber-500/50 shrink-0"
+                  />
+                  <div className="flex-1 min-w-0 space-y-1">
+                    <div className="flex items-center justify-between text-[11px] text-zinc-300">
+                      <span>Backdrop Blend</span>
+                      <span className="font-mono text-amber-300">
+                        {Math.round((activeScene.customOverlayOpacity ?? 0.42) * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.2}
+                      max={1}
+                      step={0.05}
+                      value={activeScene.customOverlayOpacity ?? 0.42}
+                      onChange={(e) =>
+                        updateActiveScene({
+                          customOverlayOpacity: Number(e.target.value),
+                        })
+                      }
+                      className="w-full h-1.5 accent-amber-400 cursor-pointer"
+                    />
+                  </div>
+                </div>
+              )}
             </div>
           </div>
 
           {/* Audio Mixer */}
           <div className="rounded-xl border border-zinc-800 bg-[#121216] p-5 space-y-4">
-            <h3 className="text-sm font-semibold text-zinc-100 flex items-center gap-2">
-              <Music className="w-4 h-4 text-amber-400" />
-              <span>Audio Tracks &amp; Captions</span>
-            </h3>
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-zinc-100 flex items-center gap-2">
+                <Music className="w-4 h-4 text-amber-400" />
+                <span>Audio Tracks &amp; Captions</span>
+              </h3>
+              <button
+                type="button"
+                disabled={audioGenerating}
+                onClick={() => handleGenerateProjectAudio('all')}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-amber-500 text-zinc-950 text-[11px] font-semibold hover:bg-amber-400 disabled:opacity-50"
+              >
+                {audioGenerating ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : (
+                  <Mic className="w-3 h-3" />
+                )}
+                <span>{audioGenerating ? 'Generating…' : 'Auto-Generate Audio'}</span>
+              </button>
+            </div>
 
-            <div>
-              <label className="block text-xs text-zinc-400 mb-1">Voiceover / Narration Track</label>
-              <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-zinc-700 text-xs text-zinc-200 cursor-pointer">
-                <span>{activeProject.audio.narrationName || 'Upload Voice Audio'}</span>
-                <input
-                  type="file"
-                  accept="audio/*"
-                  className="hidden"
-                  onChange={(e) => handleAudioUpload('narration', e.target.files?.[0])}
-                />
-              </label>
+            {/* Narration / Voiceover Controls */}
+            <div className="p-3 rounded-lg bg-[#09090b] border border-zinc-800 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-zinc-200">Voiceover / Narration</span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      mutateProjectWithUndo((p) => ({
+                        ...p,
+                        audio: { ...p.audio, narrationMuted: !p.audio.narrationMuted },
+                      }))
+                    }
+                    className={`p-1 rounded border text-[11px] ${
+                      activeProject.audio.narrationMuted
+                        ? 'border-red-500/40 text-red-300 bg-red-500/10'
+                        : 'border-zinc-700 text-zinc-300 hover:text-white'
+                    }`}
+                    title={activeProject.audio.narrationMuted ? 'Unmute Voiceover' : 'Mute Voiceover'}
+                  >
+                    {activeProject.audio.narrationMuted ? (
+                      <VolumeX className="w-3.5 h-3.5" />
+                    ) : (
+                      <Volume2 className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                  {(activeProject.audio.narrationDataUrl ||
+                    (activeProject.audio.sceneNarrationClips?.length || 0) > 0) && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        mutateProjectWithUndo((p) => ({
+                          ...p,
+                          audio: {
+                            ...p.audio,
+                            narrationName: undefined,
+                            narrationDataUrl: undefined,
+                            narrationDurationSeconds: undefined,
+                            sceneNarrationClips: undefined,
+                            narrationStatus: 'none',
+                            narrationStatusNote: 'Voiceover cleared.',
+                          },
+                        }))
+                      }
+                      className="p-1 rounded border border-zinc-800 text-zinc-400 hover:text-red-400"
+                      title="Clear Voiceover"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <select
+                  value={activeProject.audio.narrationVoice || voiceName}
+                  onChange={(e) =>
+                    mutateProjectWithUndo((p) => ({
+                      ...p,
+                      audio: {
+                        ...p.audio,
+                        narrationVoice: e.target.value as NarrationVoiceName,
+                      },
+                    }))
+                  }
+                  className="px-2 py-1.5 rounded bg-[#121216] border border-zinc-800 text-[11px] text-zinc-200"
+                >
+                  {NARRATION_VOICES.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.label}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={audioGenerating || !activeScene}
+                  onClick={() => handleGenerateProjectAudio('narration', activeScene?.id)}
+                  className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded border border-zinc-700 text-[11px] text-zinc-200 hover:border-zinc-500 disabled:opacity-50"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>Regen Scene {activeScene ? activeScene.orderIndex + 1 : ''}</span>
+                </button>
+              </div>
+
+              {activeProject.audio.narrationStatusNote && (
+                <p
+                  className={`text-[11px] leading-snug ${
+                    activeProject.audio.narrationStatus === 'ready'
+                      ? 'text-emerald-300/90'
+                      : 'text-amber-300/90'
+                  }`}
+                >
+                  {activeProject.audio.narrationStatusNote}
+                </p>
+              )}
+              {!activeProject.audio.narrationStatusNote && audioCapabilities?.narration.reason && (
+                <p className="text-[11px] text-amber-300/90 leading-snug">
+                  {audioCapabilities.narration.reason}
+                </p>
+              )}
+
+              {(() => {
+                const activeClip = activeProject.audio.sceneNarrationClips?.find(
+                  (c) => c.sceneId === activeScene?.id
+                );
+                const previewSrc = activeClip?.dataUrl || activeProject.audio.narrationDataUrl;
+                return previewSrc ? (
+                  <div className="space-y-1">
+                    <div className="text-[10px] text-zinc-400 font-mono">
+                      {activeClip
+                        ? `Scene ${activeClip.orderIndex + 1} preview (${activeClip.audioDurationSeconds}s · ${
+                            activeClip.captionTimingSource === 'tts-word-timestamps'
+                              ? 'TTS word-synced'
+                              : activeClip.captionTimingSource === 'wav-acoustic-aligned-approx'
+                                ? 'audio-aligned approx'
+                                : 'duration-weighted approx'
+                          })`
+                        : activeProject.audio.narrationName || 'Uploaded Voiceover'}
+                    </div>
+                    <audio controls src={previewSrc} className="w-full h-8" />
+                  </div>
+                ) : null;
+              })()}
+
+              <div className="flex items-center justify-between gap-2">
+                <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-zinc-700 text-[11px] text-zinc-200 cursor-pointer hover:border-zinc-500">
+                  <span>{activeProject.audio.narrationName || 'Upload Voice Audio'}</span>
+                  <input
+                    type="file"
+                    accept="audio/*"
+                    className="hidden"
+                    onChange={(e) => handleAudioUpload('narration', e.target.files?.[0])}
+                  />
+                </label>
+                <span className="text-[11px] font-mono text-zinc-400">
+                  {Math.round((activeProject.audio.narrationVolume ?? 1) * 100)}%
+                </span>
+              </div>
               <input
                 type="range"
                 min={0}
@@ -1628,34 +2415,108 @@ export const VideoStudioView: React.FC = () => {
                     audio: { ...p.audio, narrationVolume: Number(e.target.value) },
                   }))
                 }
-                className="w-full mt-1.5"
+                className="w-full"
               />
             </div>
 
-            <div>
-              <label className="block text-xs text-zinc-400 mb-1">Background Music Track</label>
-              <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-zinc-700 text-xs text-zinc-200 cursor-pointer">
-                <span>{activeProject.audio.bgmName || 'Upload BGM Track'}</span>
-                <input
-                  type="file"
-                  accept="audio/*"
-                  className="hidden"
-                  onChange={(e) => handleAudioUpload('bgm', e.target.files?.[0])}
-                />
-              </label>
+            {/* Preloaded Background Music Library & Upload */}
+            <BgmLibraryPanel
+              audio={activeProject.audio}
+              totalVideoDurationSeconds={totalSceneDuration}
+              onUpdateAudio={(updater) =>
+                mutateProjectWithUndo((p) => ({
+                  ...p,
+                  audio: updater(p.audio),
+                }))
+              }
+              onNotify={notify}
+            />
+
+            {/* Scene Transition & Motion SFX Controls */}
+            <div className="p-3 rounded-lg bg-[#09090b] border border-zinc-800 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-medium text-zinc-200 inline-flex items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    checked={activeProject.audio.sfxEnabled}
+                    onChange={(e) =>
+                      mutateProjectWithUndo((p) => ({
+                        ...p,
+                        audio: { ...p.audio, sfxEnabled: e.target.checked },
+                      }))
+                    }
+                  />
+                  <span>Scene Transition SFX</span>
+                </label>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={audioGenerating}
+                    onClick={() => handleGenerateProjectAudio('sfx')}
+                    className="px-2 py-0.5 rounded border border-zinc-700 text-[11px] text-zinc-300 hover:text-white"
+                  >
+                    Sync SFX
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      mutateProjectWithUndo((p) => ({
+                        ...p,
+                        audio: { ...p.audio, sfxMuted: !p.audio.sfxMuted },
+                      }))
+                    }
+                    className={`p-1 rounded border text-[11px] ${
+                      activeProject.audio.sfxMuted
+                        ? 'border-red-500/40 text-red-300 bg-red-500/10'
+                        : 'border-zinc-700 text-zinc-300 hover:text-white'
+                    }`}
+                    title={activeProject.audio.sfxMuted ? 'Unmute SFX' : 'Mute SFX'}
+                  >
+                    {activeProject.audio.sfxMuted ? (
+                      <VolumeX className="w-3.5 h-3.5" />
+                    ) : (
+                      <Volume2 className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              {(() => {
+                const sfxCue = activeProject.audio.sceneSfxCues?.find(
+                  (c) => c.sceneId === activeScene?.id
+                );
+                const sfxUrl = sfxCue ? activeProject.audio.sfxTemplates?.[sfxCue.cueKey] : undefined;
+                return sfxUrl && sfxCue ? (
+                  <div className="space-y-1">
+                    <div className="text-[10px] text-zinc-400 font-mono">
+                      Scene {sfxCue.orderIndex + 1} cue: {sfxCue.cueLabel}
+                    </div>
+                    <audio controls src={sfxUrl} className="w-full h-8" />
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-zinc-500">
+                    Click Sync SFX to attach transition cues to all scenes.
+                  </p>
+                );
+              })()}
+
+              <div className="flex items-center justify-between text-[11px] text-zinc-400">
+                <span>SFX Volume</span>
+                <span className="font-mono">{Math.round((activeProject.audio.sfxVolume ?? 0.4) * 100)}%</span>
+              </div>
               <input
                 type="range"
                 min={0}
                 max={1}
                 step={0.05}
-                value={activeProject.audio.bgmVolume}
+                value={activeProject.audio.sfxVolume}
                 onChange={(e) =>
                   mutateProjectWithUndo((p) => ({
                     ...p,
-                    audio: { ...p.audio, bgmVolume: Number(e.target.value) },
+                    audio: { ...p.audio, sfxVolume: Number(e.target.value) },
                   }))
                 }
-                className="w-full mt-1.5"
+                className="w-full"
               />
             </div>
 
@@ -1745,6 +2606,70 @@ export const VideoStudioView: React.FC = () => {
                 >
                   {activeProject.approvedForRender ? 'Approved' : 'Pending Approval'}
                 </div>
+              </div>
+              <div className="p-3 rounded-lg bg-[#09090b] border border-zinc-800 col-span-2 sm:col-span-3">
+                <div className="text-zinc-500 mb-1">Audio Track Mix Status</div>
+                <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-zinc-300">
+                  <span>
+                    Voiceover:{' '}
+                    <strong className="text-zinc-100">
+                      {activeProject.audio.narrationMuted
+                        ? 'Muted'
+                        : activeProject.audio.sceneNarrationClips?.length
+                          ? `${activeProject.audio.sceneNarrationClips.length}/${activeProject.scenes.length} scenes synced`
+                          : activeProject.audio.narrationDataUrl
+                            ? 'Uploaded track'
+                            : 'None'}
+                    </strong>
+                  </span>
+                  <span>
+                    BGM:{' '}
+                    <strong className="text-zinc-100">
+                      {activeProject.audio.bgmMuted
+                        ? 'Muted'
+                        : activeProject.audio.bgmDataUrl
+                          ? `${activeProject.audio.bgmName || 'Attached'} (${Math.round((activeProject.audio.bgmVolume ?? DEFAULT_BGM_VOLUME) * 100)}% · duck ${Math.round((activeProject.audio.bgmDuckingVolume ?? DEFAULT_BGM_DUCKING_VOLUME) * 100)}%)`
+                          : 'None'}
+                    </strong>
+                  </span>
+                  <span>
+                    SFX:{' '}
+                    <strong className="text-zinc-100">
+                      {activeProject.audio.sfxEnabled && !activeProject.audio.sfxMuted
+                        ? `${activeProject.audio.sceneSfxCues?.length || 0} scene cues`
+                        : 'Muted / Off'}
+                    </strong>
+                  </span>
+                </div>
+              </div>
+              <div className="p-3 rounded-lg bg-[#09090b] border border-zinc-800 col-span-2 sm:col-span-3 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-zinc-500">Scene Transitions (Zero-Gap Timeline)</div>
+                  <div className="text-[11px] text-zinc-300 mt-0.5">
+                    {activeProject.scenes.slice(1).length > 0
+                      ? activeProject.scenes
+                          .slice(1)
+                          .map((s, i) => {
+                            const ui = normalizeTransitionUiChoice(s.motion?.transition);
+                            const dur =
+                              ui === 'cut'
+                                ? '0s'
+                                : `${clampTransitionDurationSeconds(s.motion?.transitionDurationSeconds)}s`;
+                            return `${i + 1}→${i + 2}: ${ui} (${dur})`;
+                          })
+                          .join(' · ')
+                      : 'Single scene'}
+                  </div>
+                </div>
+                {oversizedGapCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleTightenSilentGaps}
+                    className="px-2.5 py-1.5 rounded-md bg-amber-500 text-zinc-950 text-[11px] font-semibold hover:bg-amber-400 whitespace-nowrap"
+                  >
+                    Remove {oversizedGapCount} Silent Gap{oversizedGapCount > 1 ? 's' : ''}
+                  </button>
+                )}
               </div>
             </div>
 
@@ -1858,6 +2783,12 @@ export const VideoStudioView: React.FC = () => {
                   </div>
                 )}
 
+                {mediaProcessing && !mediaProcessing.ready && (
+                  <div className="p-3 rounded-lg border border-amber-500/40 bg-amber-500/10 text-[11px] text-amber-200 leading-relaxed">
+                    Server MP4 transcoder diagnostic: {mediaProcessing.diagnostic || 'FFmpeg/FFprobe unavailable in server runtime.'}
+                  </div>
+                )}
+
                 {mp4ConversionError && pendingRawRender && (
                   <div className="p-4 rounded-xl border border-red-500/40 bg-red-500/10 space-y-2.5 text-xs text-red-200">
                     <div className="font-semibold text-red-100">
@@ -1874,6 +2805,19 @@ export const VideoStudioView: React.FC = () => {
                         className="px-3 py-1.5 rounded-md bg-red-500 text-zinc-950 font-semibold hover:bg-red-400 disabled:opacity-50"
                       >
                         Retry MP4 Conversion
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          triggerBlobDownload(
+                            pendingRawRender.blob,
+                            `${activeProject.title.replace(/[^a-z0-9-_]+/gi, '_')}-raw.${pendingRawRender.mimeType.includes('mp4') ? 'mp4' : 'webm'}`
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-red-400/50 text-red-100 hover:bg-red-500/20 font-medium"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Download Original Render</span>
                       </button>
                     </div>
                   </div>
@@ -1932,6 +2876,21 @@ export const VideoStudioView: React.FC = () => {
                         <Send className="w-3.5 h-3.5" />
                         <span>Schedule / Post</span>
                       </button>
+                      {canUseNativeShare() && (
+                        <button
+                          type="button"
+                          disabled={sharingVideo}
+                          onClick={handleShareVideoOnPhone}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-zinc-700 bg-[#09090b] text-xs text-zinc-100 hover:border-zinc-500 disabled:opacity-50"
+                        >
+                          {sharingVideo ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Share2 className="w-3.5 h-3.5" />
+                          )}
+                          <span>Share on Phone</span>
+                        </button>
+                      )}
                     </div>
                   </div>
                 )}

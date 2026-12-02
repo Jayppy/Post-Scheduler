@@ -1,9 +1,10 @@
 -- ============================================================================
--- 74 STUDIO SOCIAL HUB & BEHIND THE RELEASE — PHASE 1.5 RELIABILITY MIGRATION
--- Strictly additive schema, RPCs, indexes, and permissions for multi-instance
--- Cloud Run durability, upload chunk integrity, and publishing idempotency.
--- Zero destructive DDL: safe for Phase 1 code compatibility & revision rollback.
+-- ARCHIVED & ABANDONED MIGRATION: DO NOT EXECUTE
+-- This migration has been permanently abandoned and retained for historical
+-- reference only. The application operates strictly on Migrations 001–003.
+-- Do not run or reference this file in active migration pipelines or code.
 -- ============================================================================
+-- 74 STUDIO SOCIAL HUB & BEHIND THE RELEASE - PHASE 1.5 RELIABILITY MIGRATION (ABANDONED)
 
 -- 1. Additive columns on existing tables (preserving all existing columns & rows)
 ALTER TABLE public.scheduled_jobs
@@ -130,7 +131,7 @@ RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
-AS $$
+AS $fn_create_video_upload_session$
 DECLARE
   v_now TIMESTAMPTZ := NOW();
   v_active_count INTEGER := 0;
@@ -226,7 +227,7 @@ BEGIN
     'expires_at', v_now + make_interval(secs => v_ttl)
   );
 END;
-$$;
+$fn_create_video_upload_session$;
 
 -- 4B. Atomically record chunk metadata + SHA-256 with idempotent retry & conflict rejection
 CREATE OR REPLACE FUNCTION public.record_video_upload_chunk(
@@ -242,7 +243,7 @@ RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
-AS $$
+AS $fn_record_video_upload_chunk$
 DECLARE
   v_now TIMESTAMPTZ := NOW();
   v_sess public.video_upload_sessions%ROWTYPE;
@@ -359,7 +360,7 @@ BEGIN
     'total_chunks', v_sess.total_chunks
   );
 END;
-$$;
+$fn_record_video_upload_chunk$;
 
 -- 4C. Acquire distributed completion lease for video upload assembly
 CREATE OR REPLACE FUNCTION public.acquire_video_upload_completion_lease(
@@ -373,7 +374,7 @@ RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
-AS $$
+AS $fn_acquire_video_upload_completion_lease$
 DECLARE
   v_now TIMESTAMPTZ := NOW();
   v_lease_sec INTEGER := GREATEST(30, LEAST(900, COALESCE(p_lease_seconds, 120)));
@@ -438,7 +439,7 @@ BEGIN
     'session', to_jsonb(v_sess)
   );
 END;
-$$;
+$fn_acquire_video_upload_completion_lease$;
 
 -- 4D. Finalize upload completion (verify completion lease token; preserve chunks on failure)
 CREATE OR REPLACE FUNCTION public.finalize_video_upload_session(
@@ -455,7 +456,7 @@ RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
-AS $$
+AS $fn_finalize_video_upload_session$
 DECLARE
   v_now TIMESTAMPTZ := NOW();
   v_sess public.video_upload_sessions%ROWTYPE;
@@ -510,7 +511,7 @@ BEGIN
     RETURN jsonb_build_object('ok', true, 'status', v_sess.status, 'session', to_jsonb(v_sess));
   END IF;
 END;
-$$;
+$fn_finalize_video_upload_session$;
 
 -- 4E. Idempotently record cloud chunk deletion after storage + DB persistence verification
 CREATE OR REPLACE FUNCTION public.mark_video_upload_chunks_cleaned(
@@ -521,7 +522,7 @@ RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
-AS $$
+AS $fn_mark_video_upload_chunks_cleaned$
 DECLARE
   v_now TIMESTAMPTZ := NOW();
 BEGIN
@@ -538,7 +539,7 @@ BEGIN
 
   RETURN jsonb_build_object('ok', true);
 END;
-$$;
+$fn_mark_video_upload_chunks_cleaned$;
 
 -- ============================================================================
 -- 5. Complete Distributed Publishing Idempotency Lifecycle RPCs
@@ -558,7 +559,7 @@ RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
-AS $$
+AS $fn_acquire_publish_destination_lock$
 DECLARE
   v_now TIMESTAMPTZ := NOW();
   v_lease_sec INTEGER := GREATEST(60, LEAST(1800, COALESCE(p_lease_seconds, 600)));
@@ -724,7 +725,7 @@ BEGIN
     'attempts', v_row.attempts
   );
 END;
-$$;
+$fn_acquire_publish_destination_lock$;
 
 -- 5B. Atomically record in_flight_id ONLY when caller presents valid active lock_token
 CREATE OR REPLACE FUNCTION public.record_publish_in_flight_id(
@@ -739,7 +740,7 @@ RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
-AS $$
+AS $fn_record_publish_in_flight_id$
 DECLARE
   v_now TIMESTAMPTZ := NOW();
   v_row public.publish_idempotency%ROWTYPE;
@@ -770,7 +771,7 @@ BEGIN
 
   RETURN jsonb_build_object('ok', true, 'in_flight_id', v_row.in_flight_id);
 END;
-$$;
+$fn_record_publish_in_flight_id$;
 
 -- 5C. Atomically complete publishing success (requires matching lock_token)
 CREATE OR REPLACE FUNCTION public.complete_publish_destination_success(
@@ -787,7 +788,7 @@ RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
-AS $$
+AS $fn_complete_publish_destination_success$
 DECLARE
   v_now TIMESTAMPTZ := NOW();
   v_row public.publish_idempotency%ROWTYPE;
@@ -829,7 +830,7 @@ BEGIN
     'published_at', v_row.published_at
   );
 END;
-$$;
+$fn_complete_publish_destination_success$;
 
 -- 5D. Atomically record publishing failure (or transition to needs_reconciliation when ambiguous)
 CREATE OR REPLACE FUNCTION public.fail_publish_destination(
@@ -845,7 +846,7 @@ RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
-AS $$
+AS $fn_fail_publish_destination$
 DECLARE
   v_now TIMESTAMPTZ := NOW();
   v_row public.publish_idempotency%ROWTYPE;
@@ -898,7 +899,7 @@ BEGIN
     'last_error', v_row.last_error
   );
 END;
-$$;
+$fn_fail_publish_destination$;
 
 -- 5E. Reconcile an interrupted / ambiguous operation safely
 CREATE OR REPLACE FUNCTION public.reconcile_publish_destination(
@@ -915,7 +916,7 @@ RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
-AS $$
+AS $fn_reconcile_publish_destination$
 DECLARE
   v_now TIMESTAMPTZ := NOW();
   v_row public.publish_idempotency%ROWTYPE;
@@ -1028,7 +1029,7 @@ BEGIN
     'last_error', v_row.last_error
   );
 END;
-$$;
+$fn_reconcile_publish_destination$;
 
 -- ============================================================================
 -- 6. Restrictive RPC Execution Permissions (service_role only)

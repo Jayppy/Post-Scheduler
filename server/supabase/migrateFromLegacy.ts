@@ -697,7 +697,6 @@ export function registerSupabaseSystemRoutes(app: Express): void {
           'oauth_states',
           'scheduled_jobs',
           'publish_history',
-          'publish_idempotency',
           'creative_projects',
           'media_assets',
           'marketing_knowledge_bases',
@@ -716,7 +715,6 @@ export function registerSupabaseSystemRoutes(app: Express): void {
           'video_scenes',
           'video_assets',
           'video_renders',
-          'video_upload_sessions',
           'video_templates',
           'video_provider_usage',
           'social_posts',
@@ -725,7 +723,13 @@ export function registerSupabaseSystemRoutes(app: Express): void {
           'editing_presets',
         ];
         for (const tbl of expectedTables) {
-          const { error } = await client.from(tbl).select('id').limit(1);
+          const probeCol =
+            tbl === 'oauth_states'
+              ? 'state_hash'
+              : tbl === 'ai_provider_profiles'
+                ? 'workspace_id'
+                : 'id';
+          const { error } = await client.from(tbl).select(probeCol).limit(1);
           if (!error) {
             reachableTables.push(tbl);
           } else {
@@ -913,6 +917,122 @@ export function registerSupabaseSystemRoutes(app: Express): void {
       ok,
       dbCheck,
       storageCheck,
+    });
+  });
+
+  app.get('/api/system/audit-logs', authGuard, async (req: AuthenticatedRequest, res: Response) => {
+    const diag = getSupabaseConfigDiagnostics();
+    const client = getSupabaseAdmin();
+    const ownerUid = req.operatorContext?.ownerScopeKey || 'local-operator';
+
+    const events: Array<{
+      id: string;
+      type: 'publish' | 'ai' | 'upload' | 'system';
+      title: string;
+      description: string;
+      status: 'success' | 'failed' | 'in_progress' | 'info';
+      timestamp: string;
+      workspaceId?: string;
+      meta?: Record<string, unknown>;
+    }> = [];
+
+    let supabaseReachable = false;
+
+    if (diag.configured && client) {
+      try {
+        const pubRes = await client
+          .from('publish_history')
+          .select('id, workspace_id, post_id, platform, status, platform_post_id, error, timestamp')
+          .eq('owner_uid', ownerUid)
+          .order('timestamp', { ascending: false })
+          .limit(30);
+
+        if (!pubRes.error && Array.isArray(pubRes.data)) {
+          supabaseReachable = true;
+          for (const row of pubRes.data) {
+            const isSuccess = row.status === 'published' || row.status === 'success';
+            events.push({
+              id: `pub_${row.id || row.post_id}`,
+              type: 'publish',
+              title: `Publish to ${row.platform || 'social platform'}`,
+              description: isSuccess ? `Successfully published post ID ${row.post_id}` : `Publish failed: ${row.error || 'Unknown error'}`,
+              status: isSuccess ? 'success' : 'failed',
+              timestamp: row.timestamp || new Date().toISOString(),
+              workspaceId: row.workspace_id,
+              meta: { platformPostId: row.platform_post_id, status: row.status },
+            });
+          }
+        }
+
+        const aiRes = await client
+          .from('ai_usage_logs')
+          .select('id, workspace_id, provider_id, bucket_period, requests, total_tokens, fallbacks_triggered, errors_count, updated_at')
+          .eq('owner_uid', ownerUid)
+          .order('updated_at', { ascending: false })
+          .limit(30);
+
+        if (!aiRes.error && Array.isArray(aiRes.data)) {
+          supabaseReachable = true;
+          for (const row of aiRes.data) {
+            const errCount = Number(row.errors_count || 0);
+            const requests = Number(row.requests || 0);
+            const tokens = Number(row.total_tokens || 0);
+            const fallbacks = Number(row.fallbacks_triggered || 0);
+            events.push({
+              id: `ai_${row.id}`,
+              type: 'ai',
+              title: `AI Quota Bucket: ${row.provider_id || 'gemini'} (${row.bucket_period || 'current'})`,
+              description: `${requests} requests, ${tokens} tokens (${errCount} errors, ${fallbacks} fallbacks)`,
+              status: errCount > 0 ? 'failed' : 'success',
+              timestamp: row.updated_at || new Date().toISOString(),
+              workspaceId: row.workspace_id,
+              meta: {
+                bucketPeriod: row.bucket_period,
+                requests,
+                totalTokens: tokens,
+                errorsCount: errCount,
+                fallbacksTriggered: fallbacks,
+              },
+            });
+          }
+        }
+
+        const upRes = await client
+          .from('video_renders')
+          .select('id, project_id, format, file_size_bytes, status, error_message, created_at')
+          .eq('owner_uid', ownerUid)
+          .order('created_at', { ascending: false })
+          .limit(20);
+
+        if (!upRes.error && Array.isArray(upRes.data)) {
+          supabaseReachable = true;
+          for (const row of upRes.data) {
+            const isCompleted = row.status === 'completed';
+            const isFailed = row.status === 'failed';
+            events.push({
+              id: `render_${row.id}`,
+              type: 'upload',
+              title: `Video Render (${row.format || 'mp4'})`,
+              description: isCompleted ? `Completed render ${row.file_size_bytes ? `(${Math.round(row.file_size_bytes / 1024 / 1024)}MB)` : ''}` : isFailed ? `Render failed: ${row.error_message || ''}` : `Render status: ${row.status}`,
+              status: isCompleted ? 'success' : isFailed ? 'failed' : 'in_progress',
+              timestamp: row.created_at || new Date().toISOString(),
+              workspaceId: 'ws-behind-the-release',
+              meta: { projectId: row.project_id, totalBytes: row.file_size_bytes },
+            });
+          }
+        }
+      } catch {
+        supabaseReachable = false;
+      }
+    }
+
+    events.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+
+    return res.json({
+      ok: true,
+      supabaseConfigured: diag.configured,
+      supabaseReachable,
+      events,
     });
   });
 

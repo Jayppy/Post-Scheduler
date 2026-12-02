@@ -1,4 +1,6 @@
 import type {
+  NarrationVoiceName,
+  VideoAudioCapabilities,
   VideoGenerationProviderStatus,
   VideoProject,
   VideoRenderRecord,
@@ -7,13 +9,54 @@ import type {
 } from '../types/videoStudio';
 import { getOperatorAuthHeaders } from './authHeaders';
 
+export interface VideoStudioDiagnosticsSnapshot {
+  providers: VideoGenerationProviderStatus[];
+  audioCapabilities?: VideoAudioCapabilities;
+  mediaProcessing?: {
+    ready: boolean;
+    ffmpegAvailable: boolean;
+    ffmpegSource: string;
+    ffprobeAvailable: boolean;
+    ffprobeSource: string;
+    diagnostic?: string;
+  };
+}
+
+export interface VideoAudioGenerationReport {
+  narrationStatus: 'ready' | 'unavailable' | 'error' | 'none';
+  narrationNote: string;
+  bgmStatus: 'ready' | 'unavailable' | 'none';
+  bgmNote: string;
+  sfxStatus: 'ready' | 'unavailable' | 'none';
+  sfxNote: string;
+}
+
 export const videoStudioClient = {
   async listProviders(): Promise<VideoGenerationProviderStatus[]> {
+    const res = await this.listProvidersWithDiagnostics();
+    return res.providers;
+  },
+
+  async listProvidersWithDiagnostics(): Promise<VideoStudioDiagnosticsSnapshot> {
     const headers = await getOperatorAuthHeaders();
     const res = await fetch('/api/video-studio/providers', { headers });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || 'Failed to load video providers.');
-    return data.providers || [];
+    return {
+      providers: data.providers || [],
+      audioCapabilities: data.audioCapabilities,
+      mediaProcessing: data.mediaProcessing,
+    };
+  },
+
+  async getAudioCapabilities(): Promise<VideoAudioCapabilities> {
+    const headers = await getOperatorAuthHeaders();
+    const res = await fetch('/api/video-studio/audio-capabilities', { headers });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.capabilities) {
+      throw new Error(data.error || 'Failed to inspect audio capabilities.');
+    }
+    return data.capabilities;
   },
 
   async listProjects(): Promise<VideoProject[]> {
@@ -64,7 +107,13 @@ export const videoStudioClient = {
     targetDurationSeconds: number;
     destination: VideoProject['destination'];
     notes?: string;
-  }): Promise<{ project: VideoProject; usedFallbackTemplate?: boolean }> {
+    autoGenerateAudio?: boolean;
+    voiceName?: NarrationVoiceName;
+  }): Promise<{
+    project: VideoProject;
+    usedFallbackTemplate?: boolean;
+    audioReport?: VideoAudioGenerationReport;
+  }> {
     const headers = await getOperatorAuthHeaders({ 'Content-Type': 'application/json' });
     const res = await fetch('/api/video-studio/generate-script', {
       method: 'POST',
@@ -73,6 +122,32 @@ export const videoStudioClient = {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.project) throw new Error(data.error || 'Failed to generate video script.');
+    return data;
+  },
+
+  async generateProjectAudio(
+    projectId: string,
+    payload: {
+      mode?: 'all' | 'narration' | 'sfx';
+      sceneId?: string;
+      voiceName?: NarrationVoiceName;
+    } = {}
+  ): Promise<{
+    project: VideoProject;
+    audioReport: VideoAudioGenerationReport;
+    capabilities?: VideoAudioCapabilities;
+  }> {
+    const headers = await getOperatorAuthHeaders({ 'Content-Type': 'application/json' });
+    const res = await fetch(
+      `/api/video-studio/projects/${encodeURIComponent(projectId)}/generate-audio`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+      }
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.project) throw new Error(data.error || 'Failed to generate project audio.');
     return data;
   },
 

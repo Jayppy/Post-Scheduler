@@ -252,6 +252,7 @@ export interface ReelState {
   colorTreatment: EditingPreset['colorTreatment'];
   destinationProfile: 'instagram-reels' | 'youtube-shorts';
   suggestedCaption?: string;
+  suggestedHashtags?: string[];
 }
 
 export interface CreativeProject {
